@@ -1,0 +1,13 @@
+# Local settings, IDE state and generated handover notes
+/.local/
+/.idea/
+/docs/code-handover/
+
+# Local tests, fixtures and acceptance notes
+/tests/
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.venv/

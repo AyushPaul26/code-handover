@@ -1,0 +1,12 @@
+{
+  "name": "code-handover",
+  "version": "0.1.0",
+  "description": "Map service responsibilities, trace Java web workflows, and review code-backed handover notes.",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Code Handover",
+    "shortDescription": "Trace and document Java web workflows",
+    "category": "Productivity"
+  }
+}

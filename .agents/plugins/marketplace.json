@@ -1,0 +1,20 @@
+{
+  "name": "code-handover",
+  "interface": {
+    "displayName": "Code Handover"
+  },
+  "plugins": [
+    {
+      "name": "code-handover",
+      "source": {
+        "source": "local",
+        "path": "./plugins/code-handover"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

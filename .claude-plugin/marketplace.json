@@ -1,0 +1,14 @@
+{
+  "name": "code-handover",
+  "owner": {
+    "name": "Code Handover"
+  },
+  "plugins": [
+    {
+      "name": "code-handover",
+      "description": "Map service responsibilities, trace Java web workflows, and review code-backed handover notes.",
+      "source": "./plugins/code-handover",
+      "category": "productivity"
+    }
+  ]
+}
