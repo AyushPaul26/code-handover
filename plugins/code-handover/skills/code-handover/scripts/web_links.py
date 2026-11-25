@@ -6,6 +6,7 @@ import re
 from xml.parsers.expat import ExpatError
 
 from java_evidence import CLIENT_SUFFIXES, PAGE_SUFFIXES, xml_hints
+from nuxt_requests import requests as nuxt_requests
 from source_lex import JAVA_LEXEME, MARKUP_COMMENT, blank, client_views, lexical_views
 from spring_routes import spring_routes
 
@@ -54,11 +55,38 @@ SIGNATURE = re.compile(r'^\s*(?:(?:public|protected|private|final|static|abstrac
                        r'[\w.<>,?\[\]]+\s+(\w+)\s*\([^;{}]*?\)\s*(?:throws\s+[\w.,\s]+)?[;{]', re.M)
 
 
-def java_calls(structure, declaration, package):
+CONSTANT_MEMBER = re.compile(
+    r"\b(?:static\s+final|final\s+static)\s+[\w.]+(?:\s*<[^;{}=]+>)?(?:\s*\[\])*\s+"
+    r"(?P<field>[A-Z][A-Z0-9_]*)\s*=|[{}]"
+)
+CONSTANT_USE = re.compile(r"(?<![\w$.])([A-Z][\w$]*)\s*\.\s*([A-Z][A-Z0-9_]*)\b(?!\s*\()")
+
+
+def java_constants(structure, declaration, owner, imports):
+    depth = 0
+    for match in CONSTANT_MEMBER.finditer(structure, declaration.end()):
+        token = match.group()
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+        elif depth == 1:
+            line = structure.count("\n", 0, match.start("field")) + 1
+            yield line, "constant_declaration", owner + "." + match["field"]
+    for match in CONSTANT_USE.finditer(structure, declaration.end()):
+        target = owner if match[1] == declaration[1] else imports.get(match[1])
+        if target:
+            line = structure.count("\n", 0, match.start(2)) + 1
+            yield line, "constant_use", target + "." + match[2]
+
+
+def java_calls(structure, declaration, package, include_constants=False):
     # Only simple fields and single-interface implementations; DI and overload
     # selection require the caller to inspect source and runtime configuration.
     imports = {name.rsplit(".", 1)[-1]: name for name in
                re.findall(r'\bimport\s+([\w.]+)\s*;', structure)}
+    if include_constants:
+        yield from java_constants(structure, declaration, package + "." + declaration[1], imports)
 
     def qualified(name):
         return name if "." in name else imports.get(name, package + "." + name)
@@ -92,7 +120,7 @@ def top_level_types(structure):
             yield match
 
 
-def facts(path, lines):
+def facts(path, lines, *, include_constants=False):
     suffix = path.suffix.lower()
     body = "\n".join(lines)
     if suffix == ".xml":
@@ -107,7 +135,7 @@ def facts(path, lines):
         declaration = declarations[0]
         package = PACKAGE.search(structure, 0, declaration.start())
         if package:
-            yield from java_calls(structure, declaration, package.group(1))
+            yield from java_calls(structure, declaration, package.group(1), include_constants)
         if package and declaration.group().split()[0] == "interface":
             for match in METHOD.finditer(structure, declaration.end()):
                 key = ".".join((package[1], declaration[1], match[1]))
@@ -120,7 +148,12 @@ def facts(path, lines):
             parser.feed(MARKUP_COMMENT.sub(lambda match: blank(match.group()), body))
             parser.close()
             yield from parser.forms
-        source, structure = client_views(body, markup=suffix in PAGE_SUFFIXES or suffix == ".vue")
+        markup = suffix in PAGE_SUFFIXES or suffix == ".vue"
+        source, structure = client_views(body, markup=markup)
+        yield from nuxt_requests(body, source, structure, markup)
+        if re.fullmatch(r"nuxt\.config\.(?:[cm]?[jt]s)", path.name):
+            for match in re.finditer(r"\bruntimeConfig\s*:\s*\{", structure):
+                yield structure.count("\n", 0, match.start()) + 1, "nuxt_config_hint", "runtimeConfig"
         for pattern, role, verb, url in (
             (CLIENT, "request", "verb", "url"),
             (FETCH, "request", "method", "url"),
@@ -135,6 +168,8 @@ def facts(path, lines):
 def collect_links(root, args, result, source_files, read_text):
     coverage = result["coverage"]
     groups = defaultdict(lambda: defaultdict(list))
+    unresolved = []
+    configs = []
     count = 0
     supported = PAGE_SUFFIXES | CLIENT_SUFFIXES | {".java", ".xml"}
     paths = (path for path in source_files(root, args) if path.suffix.lower() in supported)
@@ -146,24 +181,44 @@ def collect_links(root, args, result, source_files, read_text):
         if lines is None:
             continue
         try:
-            for number, role, key in facts(path, lines):
+            for number, role, key in facts(path, lines, include_constants=getattr(args, "java_constants", False)):
                 if key is None:
                     continue
                 if count >= args.limit:
                     coverage["stopped_at"] = "evidence limit"
                     break
+                location = {"path": path.as_posix(), "line": number}
+                count += 1
+                if role == "nuxt_config_hint":
+                    configs.append((path.parent, location))
+                    continue
+                if role == "nuxt_request":
+                    location.update(key)
+                    if "reason" in location:
+                        unresolved.append((path, location))
+                        continue
+                    role, key = "request", route_key(location["method"], location["resolved_path"])
                 if role in {"request", "handler"}:
                     family = "http"
                 elif role in {"typed_call", "java_method", "implementation_candidate"}:
                     family = "java_call"
+                elif role in {"constant_use", "constant_declaration"}:
+                    family = "java_constant"
                 else:
                     family = "mybatis"
-                groups[(family, key)][role].append({"path": path.as_posix(), "line": number})
-                count += 1
+                groups[(family, key)][role].append(location)
         except (ValueError, ExpatError, AssertionError) as error:
             coverage["skipped"][path.as_posix()] = str(error)
         if "stopped_at" in coverage:
             break
+
+    result["unresolved_requests"] = []
+    for path, request in unresolved:
+        if request["reason"] == "unresolved_base_url":
+            hints = [location for directory, location in configs if directory in path.parents]
+            if hints:
+                request["config_hints"] = hints
+        result["unresolved_requests"].append(request)
 
     links = result["candidates"] = []
     for (family, key), ends in sorted(groups.items()):
@@ -171,6 +226,8 @@ def collect_links(root, args, result, source_files, read_text):
             left, right = "request", "handler"
         elif family == "mybatis":
             left, right = "interface_method", "statement"
+        elif family == "java_constant":
+            left, right = "constant_use", "constant_declaration"
         else:
             left = "typed_call"
             right = "implementation_candidate" if ends.get("implementation_candidate") else "java_method"

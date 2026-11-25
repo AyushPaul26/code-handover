@@ -389,6 +389,8 @@ def main():
     links_cmd = commands.add_parser("web-links", help="Pair HTTP and MyBatis evidence in explicit source scopes")
     links_cmd.add_argument("paths", nargs="+")
     links_cmd.add_argument("--max-files", type=positive, default=200)
+    links_cmd.add_argument("--java-constants", action="store_true",
+                           help="Pair Type.CONSTANT uses with static final declarations in the selected files")
     add_scope_flags(links_cmd)
     unused_cmd = commands.add_parser("unused-java", help="Find private Java methods needing usage checks")
     unused_cmd.add_argument("paths", nargs="+")
