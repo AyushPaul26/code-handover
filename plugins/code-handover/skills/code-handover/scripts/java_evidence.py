@@ -31,6 +31,10 @@ GROUPS = {
 }
 ANNOTATIONS = {name: kind for kind, names in GROUPS.items() for name in names.split()}
 CLIENT_CALL = re.compile(r'(?<![\w$.])(?:fetch|axios\.(?:get|post|put|patch|delete)|\$\.(?:ajax|get|post))\s*\(')
+BROWSER_STORAGE = re.compile(
+    r'(?<![\w$.])(?:(?:window|globalThis)\s*\.\s*)?'
+    r'(?:localStorage|sessionStorage)\s*\.\s*(?:getItem|setItem|removeItem|clear)\s*\('
+)
 NUXT_FETCH = re.compile(
     r'(?<![\w$.])\$fetch(?:<[^();\n]+?>)?\s*\(\s*'
     r"""(?P<quote>['"\x60])(?P<url>[^'"\x60\r\n]+)(?P=quote)\s*(?=[,)])"""
@@ -135,7 +139,8 @@ def hints(path: Path, lines):
             patterns = ((SQL, "sql"),)
         else:
             source, structure = client_views(body, markup=suffix in PAGE_SUFFIXES or suffix == ".vue")
-            patterns = ((NUXT_FETCH, "nuxt_request"), (CLIENT_CALL, "client_request"))
+            patterns = ((NUXT_FETCH, "nuxt_request"), (CLIENT_CALL, "client_request"),
+                        (BROWSER_STORAGE, "browser_storage"))
         # Printed line evidence comes from the original source. Require the
         # candidate to start in code before comparing its literal arguments.
         points = []

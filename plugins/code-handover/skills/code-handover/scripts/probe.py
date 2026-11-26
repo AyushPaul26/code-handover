@@ -24,7 +24,7 @@ EXCLUDED_DIRS = {
 SECRET_SUFFIXES = {".key", ".pem", ".p12", ".pfx", ".jks", ".tfstate", ".kdbx"}
 JAVA_BUILD_NAMES = {"pom.xml", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties"}
 MANIFEST_NAMES = JAVA_BUILD_NAMES | {
-    "package.json", "pnpm-workspace.yaml", "pyproject.toml",
+    "package.json", "pnpm-workspace.yaml", "pyproject.toml", "requirements.txt",
     "go.mod", "go.work", "cargo.toml", "gemfile", "composer.json",
 }
 DEPLOYMENT_NAMES = {
@@ -152,8 +152,21 @@ def candidate_roles(path):
     name = path.name.lower()
     words = path_words(path.as_posix())
     stem_words = path_words(path.stem)
-    if name in MANIFEST_NAMES or path.suffix.lower() in {".sln", ".csproj", ".fsproj"}:
+    manifest = name in MANIFEST_NAMES or path.suffix.lower() in {".sln", ".csproj", ".fsproj"}
+    if manifest:
         yield "manifest"
+    if (manifest or name in {
+        "gradle-wrapper.properties", "maven-wrapper.properties", "libs.versions.toml",
+        "gradle.lockfile", "toolchains.xml", ".java-version", ".tool-versions", ".sdkmanrc",
+        ".nvmrc", ".node-version", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+        ".python-version", "uv.lock", "poetry.lock", ".ruby-version", "gemfile.lock",
+        "composer.lock", "cargo.lock", "rust-toolchain.toml", "global.json", "directory.build.props",
+        "directory.packages.props", "packages.lock.json",
+    } or name.startswith("dockerfile") or name in {"jenkinsfile", ".gitlab-ci.yml"}
+            or (path.parts[:2] == (".github", "workflows") and path.suffix.lower() in {".yaml", ".yml"})):
+        yield "stack_sources"
+    if name in {"index.html", "index.htm", "index.xhtml", "default.html", "default.htm"}:
+        yield "web_entry"
     if name in DEPLOYMENT_NAMES or name.startswith("dockerfile"):
         yield "deployment"
     entry_suffixes = CLIENT_SUFFIXES | {".java", ".kt", ".py", ".rb", ".go", ".rs", ".cs", ".php"}
@@ -171,6 +184,9 @@ def candidate_roles(path):
 def survey(root, args, result):
     roles = defaultdict(lambda: {"count": 0, "paths": []})
     directories = defaultdict(int)
+    components = defaultdict(lambda: defaultdict(list))
+    weak_entries = defaultdict(list)
+    scope_children = {Path(name): set() for name in args.paths}
     coverage = result["coverage"]
     coverage["paths_listed"] = 0
     sample_paths = result["sample_paths"] = []
@@ -179,13 +195,41 @@ def survey(root, args, result):
         if len(sample_paths) < args.limit:
             sample_paths.append(relative.as_posix())
         directories[relative.parts[0] if len(relative.parts) > 1 else "."] += 1
+        for parent in relative.parents:
+            if parent in scope_children:
+                parts = relative.relative_to(parent).parts
+                if len(parts) > 1:
+                    scope_children[parent].add((parent / parts[0]).as_posix())
+        if (relative.suffix.lower() in {".html", ".htm", ".xhtml", ".jsp", ".asp", ".aspx", ".php"}
+                or (relative.stem.lower() in {"main", "app", "server", "program"}
+                    and relative.suffix.lower() in CLIENT_SUFFIXES | {".py", ".go", ".rs", ".cs", ".rb"})):
+            samples = weak_entries[relative.parent]
+            if len(samples) < 3:
+                samples.append(relative.as_posix())
         for role in candidate_roles(relative):
             group = roles[role]
             group["count"] += 1
             if len(group["paths"]) < args.limit:
                 group["paths"].append(relative.as_posix())
+            if role == "manifest":
+                components[relative.parent]["manifests"].append(relative.as_posix())
+            elif role == "web_entry":
+                components[relative.parent]["web_entries"].append(relative.as_posix())
     result["directories"] = dict(sorted(directories.items(), key=lambda item: (-item[1], item[0]))[:args.limit])
     result["directory_count"] = len(directories)
+    # Keep every sibling visible even when representative file samples are capped.
+    result["scope_children"] = {path.as_posix(): sorted(children) for path, children in scope_children.items()}
+    declared = set(components)
+    for directory, paths in weak_entries.items():
+        if directory in declared or any(p.parts and p in declared for p in directory.parents):
+            continue
+        components[directory]["entry_hints"] = paths
+    project_roots = sorted(components, key=lambda path: (len(path.parts), path.as_posix()))
+    result["project_candidate_count"] = len(project_roots)
+    result["project_candidates"] = [
+        {"directory": path.as_posix(), **{kind: sorted(files) for kind, files in components[path].items()}}
+        for path in project_roots[:args.limit]
+    ]
     result["candidates"] = dict(roles)
 
 
@@ -310,11 +354,14 @@ def excerpt(root, args, result):
     ]
 
 
-def anchor_status(lines, expected_line, literal):
-    if expected_line <= len(lines) and literal in lines[expected_line - 1]:
+def anchor_status(lines, expected_line, literal, *, exact=False):
+    def matches(line):
+        return line == literal if exact else literal in line
+
+    if expected_line <= len(lines) and matches(lines[expected_line - 1]):
         return {"status": "matched", "line": expected_line}
 
-    locations = [number for number, line in enumerate(lines, 1) if literal in line]
+    locations = [number for number, line in enumerate(lines, 1) if matches(line)]
     if len(locations) == 1:
         return {"status": "moved", "line": locations[0]}
     if locations:
@@ -356,7 +403,7 @@ def verify(root, args, result):
                 coverage["skipped"][path.as_posix()] = str(error)
                 files[path] = (None, "unreadable")
         lines, failure = files[path]
-        status = anchor_status(lines, expected_line, literal) if lines is not None else {"status": failure}
+        status = anchor_status(lines, expected_line, literal, exact=args.strict) if lines is not None else {"status": failure}
         anchors.append({
             "path": path.as_posix(), "expected_line": expected_line, "literal": literal, **status
         })
@@ -382,7 +429,8 @@ def main():
     search_cmd.add_argument("--ignore-comments", action="store_true")
     search_cmd.add_argument("--max-files", type=positive, default=200)
     add_scope_flags(search_cmd)
-    trace_cmd = commands.add_parser("java-trace", help="Collect view, request and storage candidates in selected sources")
+    trace_cmd = commands.add_parser("web-trace", aliases=["java-trace"],
+                                    help="Collect view, request and storage candidates in selected sources")
     trace_cmd.add_argument("paths", nargs="+")
     trace_cmd.add_argument("--max-files", type=positive, default=200)
     add_scope_flags(trace_cmd)
@@ -402,6 +450,8 @@ def main():
     read_cmd.add_argument("--end", type=positive)
     verify_cmd = commands.add_parser("verify", help="Check file and line anchors against current source")
     verify_cmd.add_argument("--ignore-comments", action="store_true")
+    verify_cmd.add_argument("--strict", action="store_true",
+                            help="Require complete matching lines at all cited positions and exit nonzero on mismatch")
     verify_cmd.add_argument("--at", nargs=3, action="append", required=True, metavar=("PATH", "LINE", "LITERAL"))
     args = parser.parse_args()
     if not args.root.is_dir():
@@ -412,21 +462,23 @@ def main():
         "scope": [],
         "coverage": {"files_read": [], "bytes_read": 0, "skipped": {}},
     }
-    if args.action in ("survey", "search", "java-trace", "web-links", "unused-java"):
+    if args.action in ("survey", "search", "web-trace", "java-trace", "web-links", "unused-java"):
         result.update(scope=args.paths, name_filters=args.name, excluded_paths=args.exclude)
     elif args.action == "read":
         result["scope"] = [args.path]
     try:
         handlers = {
             "survey": survey, "search": search, "read": excerpt, "verify": verify,
-            "java-trace": java_trace, "web-links": web_links, "unused-java": unused_java,
+            "web-trace": java_trace, "java-trace": java_trace, "web-links": web_links, "unused-java": unused_java,
         }
         handlers[args.action](args.root.resolve(), args, result)
     except (OSError, ValueError) as error:
         result["error"] = str(error)
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int("error" in result)
+    if "error" in result:
+        return 1
+    return int(args.action == "verify" and args.strict and any(a["status"] != "matched" for a in result["anchors"]))
 
 
 if __name__ == "__main__":

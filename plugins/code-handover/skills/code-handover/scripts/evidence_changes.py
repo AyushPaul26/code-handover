@@ -81,7 +81,7 @@ class SourceBlocks:
         return {"status": "ambiguous" if positions else "changed"}
 
 
-def pack(body, claims, sources):
+def capture_claims(claims, sources):
     if not isinstance(claims, dict) or not claims:
         raise ValueError("claims must map business statements to nonempty lists of source spans")
     captured = {}
@@ -89,9 +89,7 @@ def pack(body, claims, sources):
         if not claim.strip() or not isinstance(spans, list) or not spans:
             raise ValueError("Each tracked claim needs a name and at least one source span")
         captured[claim] = [sources.capture(item) for item in spans]
-    payload = {"source": str(sources.root), "claims": captured}
-    record = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    return PREFIX + base64.b64encode(record).decode("ascii") + " -->\n" + body
+    return {"source": str(sources.root), "claims": captured}
 
 
 def check_note(name, record, sources, result):
