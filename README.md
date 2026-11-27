@@ -42,6 +42,8 @@
 
 ## 설치
 
+플러그인 버전 **0.1.0** · [릴리스 노트](https://github.com/dakcoh/code-handover/releases/tag/v0.1.0)
+
 ```sh
 git clone https://github.com/dakcoh/code-handover.git
 cd code-handover
