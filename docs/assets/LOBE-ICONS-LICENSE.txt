@@ -1,4 +1,5 @@
 codex-color.svg and claudecode-color.svg from @lobehub/icons-static-svg 1.106.0
+supported-clients.svg reuses both icons.
 https://github.com/lobehub/lobe-icons
 
 MIT License

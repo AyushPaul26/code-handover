@@ -19,7 +19,7 @@ from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note, u
 
 
 MARKER = re.compile(r"<!-- code-handover generated sha256:([0-9a-f]{64}) -->\n")
-NOTE = re.compile(r"(?:flows/)?[a-z0-9]+(?:-[a-z0-9]+)*\.md")
+NOTE = re.compile(r"(?:details/)?(?:flows/)?[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 DEFINITION = re.compile(r"^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$", re.M)
 REFERENCE = re.compile(r"\[([^\]\n]*)\](?:\[([^\]\n]*)\])?(?!\()", re.M)
 CODE = re.compile(r"^[ ]{0,3}(?P<fence>\x60{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|(?P<tick>\x60+)[^\n]*?(?P=tick)", re.M | re.S)
@@ -39,7 +39,8 @@ def note_path(output, name):
             or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", Path(name).stem)):
         raise ValueError(f"Invalid note name: {name}")
     path = output / name
-    for part in (output, path.parent, path):
+    ancestry = [path, *(parent for parent in path.parents if parent.is_relative_to(output))]
+    for part in reversed(ancestry):
         if os.path.lexists(part) and link_or_junction(part):
             raise ValueError(f"Linked output path: {part}")
     return path
@@ -173,8 +174,9 @@ def file_links(body, note, output, source, *, portable=False, fragments=None):
             raise ValueError(f"Link outside handover folder in {note.name}: {dest.path}")
         if portable:
             relative = path.relative_to(output)
+            image_dir = relative.parts[:1] == ("assets",) or relative.parts[:2] == ("details", "assets")
             if not NOTE.fullmatch(relative.as_posix()) and not (
-                    relative.parts[:1] == ("assets",) and relative.suffix.lower() in {".svg", ".png"}):
+                    image_dir and relative.suffix.lower() in {".svg", ".png"}):
                 raise ValueError(f"Link to a handover note or image in {note.name}: {dest.path}")
         result.add(path)
         if fragments is not None and dest.fragment and path.suffix == ".md":
@@ -308,9 +310,13 @@ def save_locked(output, source, docs, replace):
         if name == "index.md":
             old_index = old_body
         if "template" in doc:
-            expected = {"index.md": "index", "architecture.md": "architecture"}.get(name)
-            if expected is None:
-                expected = "flow" if name.startswith("flows/") else "component"
+            kind_path = name.removeprefix("details/")
+            if name == "index.md":
+                expected = "index"
+            elif kind_path == "architecture.md":
+                expected = "architecture"
+            else:
+                expected = "flow" if kind_path.startswith("flows/") else "component"
             if doc["template"] != expected:
                 raise ValueError(f"Use the {expected} template for {name}")
         body = render_document(doc, old_body if state["state"] == "generated" else None).replace("\r\n", "\n")
