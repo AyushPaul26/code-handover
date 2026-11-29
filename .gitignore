@@ -2,6 +2,7 @@
 /.local/
 /.idea/
 /docs/code-handover/
+/docs/*_code-handover/
 
 # Local tests, fixtures and acceptance notes
 /tests/

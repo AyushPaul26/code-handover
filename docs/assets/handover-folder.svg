@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="366" viewBox="0 0 900 366" role="img" aria-labelledby="title desc">
   <title id="title">파일 창으로 보는 인수인계 폴더</title>
-  <desc id="desc">shop_code-handover를 열면 index.md와 details가 보인다. details 안에는 architecture.md, catalog.md, flows, assets가 있다.</desc>
+  <desc id="desc">shop_code-handover 안의 shop_20261128171232 회차를 열면 index.md와 details가 보인다. details 안에는 architecture.md, catalog.md, flows, assets가 있다.</desc>
   <defs>
     <linearGradient id="blue" x2="0" y2="1">
       <stop stop-color="#78beff"/>
@@ -23,9 +23,9 @@
   <circle cx="54" cy="31" r="5.3" fill="#e1aa46"/>
   <circle cx="71" cy="31" r="5.3" fill="#57b784"/>
   <g font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans CJK KR',sans-serif">
-    <text x="450" y="36" text-anchor="middle" font-family="monospace" font-size="19" font-weight="700" fill="#253e56">shop_code-handover</text>
+    <text x="450" y="36" text-anchor="middle" font-family="monospace" font-size="19" font-weight="700" fill="#253e56">shop_code-handover / shop_20261128171232</text>
     <rect x="32" y="73" width="272" height="255" rx="12" fill="#f3f7fc"/>
-    <text x="53" y="104" fill="#58728a" font-size="16" font-weight="700">최상위</text>
+    <text x="53" y="104" fill="#58728a" font-size="16" font-weight="700">회차 폴더</text>
     <rect x="48" y="122" width="240" height="75" rx="10" fill="#e6f0fd" stroke="#c5dcfa"/>
     <use href="#file" x="62" y="136"/>
     <text x="122" y="152" font-family="monospace" font-size="21" font-weight="700" fill="#214469">index.md</text>

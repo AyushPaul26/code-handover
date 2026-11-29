@@ -10,6 +10,13 @@
 codex plugin marketplace add .
 ```
 
+CLI에서 설치와 활성 상태를 확인할 수도 있다.
+
+```sh
+codex plugin add code-handover@code-handover
+codex plugin list --marketplace code-handover --json
+```
+
 Codex 데스크톱의 Plugins에서 **Code Handover** 소스를 선택해 플러그인을 설치한 뒤 새 채팅을 연다. 설치된 스킬은 아래 표의 이름으로 호출한다. 설치된 플러그인의 시작 훅을 쓰려면 `/hooks`에서 Code Handover의 `SessionStart` 정의를 검토하고 신뢰한다. [OpenAI 설치·패키징 문서](https://developers.openai.com/plugins/build/plugins) · [Codex 훅 문서](https://learn.chatgpt.com/docs/hooks)
 
 ## Claude Code
@@ -31,6 +38,6 @@ claude plugin install code-handover@code-handover
 | 변경 또는 기존 인수인계 문서 검토 | `$code-handover:handover-review` | `/code-handover:handover-review` |
 | 인수인계 누락·미확인 경계·미사용 코드 후보 점검 | `$code-handover:handover-audit` | `/code-handover:handover-audit` |
 
-스킬 뒤에 분석할 로컬 경로와 요청을 함께 적는다. 세션 시작 훅은 현재 작업 폴더의 `docs/<프로젝트명>_code-handover/index.md`를 찾고, 해당 인덱스가 없으면 기존 `docs/code-handover/index.md`를 찾는다. 인덱스가 있으면 관련 요청에 참고할 위치를 안내한다. 인덱스 본문 확인과 소스 분석은 실제 작업 요청에서 진행한다.
+스킬 뒤에 분석할 로컬 경로와 요청을 함께 적는다. 세션 시작 훅은 현재 작업 폴더의 `docs/<프로젝트명>_code-handover/` 안에서 `index.md`가 있는 최신 회차를 안내한다. 기존 형식은 프로젝트 폴더 바로 아래의 인덱스와 `docs/code-handover/index.md` 순서로 찾는다. 인덱스 본문 확인과 소스 분석은 실제 작업 요청에서 진행한다.
 
 개발 저장소를 Codex에서 직접 열면 기존 `$code-handover`도 플러그인 본체의 스킬에 연결된다.

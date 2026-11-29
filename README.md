@@ -33,10 +33,10 @@
 ## 폴더 구조
 
 <p align="center">
-  <img src="docs/assets/handover-folder.svg" width="840" alt="결과 폴더 최상위에는 index.md와 details 폴더가 있습니다. details 아래에는 아키텍처와 구성별 문서, flows 업무 문서 폴더, assets 그림 폴더가 있습니다.">
+  <img src="docs/assets/handover-folder.svg" width="840" alt="프로젝트 폴더 안의 날짜별 회차 폴더에 index.md와 details가 있습니다. details에는 아키텍처와 구성별 문서, 업무 흐름과 그림이 있습니다.">
 </p>
 
-`index.md`를 열고 맡은 업무를 고르면 해당 문서로 이동합니다. 구조를 먼저 보려면 `details/architecture.md`, 처리 조건이나 실패 대응을 보려면 `details/flows/`를 엽니다. 폴더를 통째로 공유하면 문서 링크와 그림을 함께 열 수 있습니다.
+새 실행마다 `{프로젝트명}_code-handover/{프로젝트명}_YYYYMMDDHHmmss/`에 결과를 모읍니다. 해당 회차의 `index.md`를 열고 맡은 업무를 고르면 상세 문서로 이동합니다. 구조를 먼저 보려면 `details/architecture.md`, 처리 조건이나 실패 대응을 보려면 `details/flows/`를 엽니다. 회차 폴더를 통째로 공유하면 문서 링크와 그림을 함께 열 수 있습니다.
 
 [업무 흐름 문서 예시](examples/java-order-cancellation.md) · [산출물 규격](plugins/code-handover/skills/code-handover/references/document-standard.md)
 
@@ -64,19 +64,20 @@ claude plugin install code-handover@code-handover
 
 ## 첫 요청
 
-> 이 프로젝트 전체를 인수인계 문서로 정리해줘. 첫 장에 주요 업무, 기술과 버전을 보여주고 결과는 `docs/shop_code-handover/`에 저장해줘.
+> 이 프로젝트 전체를 인수인계 문서로 정리해줘. 첫 장에 주요 업무, 기술과 버전을 보여주고 결과는 `docs/` 아래에 저장해줘.
 
-새 채팅에서 Codex는 `$code-handover:code-handover`, Claude Code는 `/code-handover:code-handover`와 함께 요청을 입력합니다. 저장 위치를 정하거나 채팅으로만 받을 수 있습니다.
+새 채팅에서 Codex는 `$code-handover:code-handover`, Claude Code는 `/code-handover:code-handover`와 함께 요청을 입력합니다. 상위 폴더를 지정하면 그 아래 프로젝트 폴더와 날짜별 회차 폴더를 만듭니다. 결과 폴더를 직접 지정하거나 채팅으로만 받을 수도 있습니다.
 
 | 알고 싶은 것 | 이렇게 요청하세요 |
 |---|---|
 | 프로젝트 전체의 구조와 역할 | “웹, API, 배치가 각각 무엇을 맡는지 정리해줘.” |
 | 특정 동작의 결과와 실패 조건 | “주문 취소 버튼에서 저장과 후속 이벤트까지 따라가줘.” |
+| 브라우저와 서버 렌더링의 요청 경로 | “화면에서 호출한 API가 실행 위치에 따라 어디로 가는지 정리해줘.” |
 | 기존 문서가 최신 코드와 맞는지 | `handover-review`에 “이 인수인계 문서를 현재 코드와 대조해줘.” |
 
-Java·Node.js·React·Nuxt·정적 웹 등 실행 구성을 로컬 코드에서 확인합니다. 동작과 버전에는 소스 경로·심볼이나 설정 근거를 붙이고, 실제 운영 환경에서 확인할 사항은 문서에 표시합니다.
+Java·Node.js·React·Nuxt·정적 웹 등 실행 구성을 로컬 코드에서 확인합니다. 전체 인수인계는 메뉴·라우트와 주요 화면 동작을 문서에서 찾을 수 있는지 대조합니다. 동작과 버전에는 소스 경로·심볼이나 설정 근거를 붙이고, 실제 운영 환경에서 확인할 사항은 문서에 표시합니다.
 
 ## 더 알아보기
 
-- [코드 탐색 도구](plugins/code-handover/skills/code-handover/references/probe.md) · [문서 갱신과 검증](plugins/code-handover/skills/code-handover/references/workflow.md) · [개발·검증 현황](docs/PLANNING_MEMORY.md)
+- [코드 탐색 도구](plugins/code-handover/skills/code-handover/references/probe.md) · [문서 갱신과 검증](plugins/code-handover/skills/code-handover/references/workflow.md)
 - [기여 안내](CONTRIBUTING.md) · [MIT 라이선스](LICENSE) · [아이콘 크레딧](docs/assets/LOBE-ICONS-LICENSE.txt)

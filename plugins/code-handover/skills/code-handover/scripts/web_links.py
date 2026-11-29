@@ -6,9 +6,10 @@ import re
 from xml.parsers.expat import ExpatError
 
 from java_evidence import CLIENT_SUFFIXES, PAGE_SUFFIXES, xml_hints
-from nuxt_requests import requests as nuxt_requests
+from nuxt_requests import NUXT_CONFIG, requests as nuxt_requests
 from source_lex import JAVA_LEXEME, MARKUP_COMMENT, blank, client_views, lexical_views
 from spring_routes import spring_routes
+from route_traces import Script, trace_routes
 
 
 # Accept literals and simple path parameters. Computed URLs need a source read.
@@ -151,7 +152,7 @@ def facts(path, lines, *, include_constants=False):
         markup = suffix in PAGE_SUFFIXES or suffix == ".vue"
         source, structure = client_views(body, markup=markup)
         yield from nuxt_requests(body, source, structure, markup)
-        if re.fullmatch(r"nuxt\.config\.(?:[cm]?[jt]s)", path.name):
+        if NUXT_CONFIG.fullmatch(path.name):
             for match in re.finditer(r"\bruntimeConfig\s*:\s*\{", structure):
                 yield structure.count("\n", 0, match.start()) + 1, "nuxt_config_hint", "runtimeConfig"
         for pattern, role, verb, url in (
@@ -170,6 +171,9 @@ def collect_links(root, args, result, source_files, read_text):
     groups = defaultdict(lambda: defaultdict(list))
     unresolved = []
     configs = []
+    trace = getattr(args, "trace_routes", False)
+    scripts = {}
+    requests = defaultdict(list)
     count = 0
     supported = PAGE_SUFFIXES | CLIENT_SUFFIXES | {".java", ".xml"}
     paths = (path for path in source_files(root, args) if path.suffix.lower() in supported)
@@ -180,6 +184,8 @@ def collect_links(root, args, result, source_files, read_text):
         lines = read_text(root, path, coverage)
         if lines is None:
             continue
+        if trace and path.suffix.lower() in CLIENT_SUFFIXES | {".vue"}:
+            scripts[path] = Script(path, lines)
         try:
             for number, role, key in facts(path, lines, include_constants=getattr(args, "java_constants", False)):
                 if key is None:
@@ -194,6 +200,8 @@ def collect_links(root, args, result, source_files, read_text):
                     continue
                 if role == "nuxt_request":
                     location.update(key)
+                    if trace:
+                        requests[path].append(location.copy())
                     if "reason" in location:
                         unresolved.append((path, location))
                         continue
@@ -219,6 +227,16 @@ def collect_links(root, args, result, source_files, read_text):
             if hints:
                 request["config_hints"] = hints
         result["unresolved_requests"].append(request)
+
+    if trace:
+        app_configs = defaultdict(list)
+        for path, script in scripts.items():
+            if NUXT_CONFIG.fullmatch(path.name):
+                app_configs[path.parent].append(script)
+        traces = trace_routes(scripts, app_configs, requests, groups, args.limit + 1)
+        result["route_traces"] = traces[:args.limit]
+        if len(traces) > args.limit:
+            coverage["route_traces_truncated"] = True
 
     links = result["candidates"] = []
     for (family, key), ends in sorted(groups.items()):

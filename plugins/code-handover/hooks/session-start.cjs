@@ -1,10 +1,30 @@
-const { statSync } = require("node:fs");
+const { readdirSync, statSync } = require("node:fs");
 const { basename, join } = require("node:path");
 
 const cwd = process.cwd();
-const folders = [`${basename(cwd)}_code-handover`, "code-handover"];
+const project = basename(cwd);
+const group = `${project}_code-handover`;
+const prefix = `${project}_`;
+const docs = join(cwd, "docs");
+
+function datedRuns() {
+  try {
+    return readdirSync(join(docs, group), { withFileTypes: true })
+      .filter((item) =>
+        item.isDirectory() && item.name.startsWith(prefix) && /^\d{14}$/.test(item.name.slice(prefix.length))
+      )
+      .map((item) => item.name)
+      .sort()
+      .reverse();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw error;
+  }
+}
+
+const folders = [...datedRuns().map((name) => `${group}/${name}`), group, "code-handover"];
 const folder = folders.find((name) =>
-  statSync(join(cwd, "docs", name, "index.md"), { throwIfNoEntry: false })?.isFile()
+  statSync(join(docs, name, "index.md"), { throwIfNoEntry: false })?.isFile()
 );
 
 if (folder) {

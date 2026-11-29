@@ -7,6 +7,7 @@ import re
 from source_lex import MARKUP_COMMENT, SCRIPT_BLOCK, blank
 
 
+NUXT_CONFIG = re.compile(r"nuxt\.config\.[cm]?[jt]s")
 CALL = re.compile(r'(?<![\w$.])\$fetch(?:<[^();\n]+?>)?\s*\(')
 FETCH_NAME = re.compile(r'(?<![\w$.])\$fetch(?![\w$])')
 TOKEN = re.compile(r'[][(){},]')

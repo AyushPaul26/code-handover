@@ -14,8 +14,9 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
-from probe import link_or_junction
+from probe import add_source_scope_flags, link_or_junction
 from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note, unpack
+from feature_coverage import collect_features, verify_features
 
 
 MARKER = re.compile(r"<!-- code-handover generated sha256:([0-9a-f]{64}) -->\n")
@@ -438,37 +439,67 @@ def check(output, source, notes):
     return result
 
 
-def destination_paths(source, parent=None, snapshot_run=False, now=None):
-    """Resolve a project directory or a dated validation path without writing it."""
+def destination_paths(source, parent=None, *, now=None):
+    """Resolve a dated handover directory without writing it."""
     if not source.name:
         raise ValueError("Use an explicit --output when the source root has no directory name")
     project = source.name
-    if snapshot_run and parent is None:
-        raise ValueError("Provide a validation parent directory with --parent")
+    group_name = f"{project}_code-handover"
     container = (source / parent).resolve() if parent is not None else source / "docs"
-    work = container / f"{project}_code-handover"
-    if not snapshot_run:
-        legacy = container / "code-handover"
-        if parent is None and not (work / "index.md").is_file() and (legacy / "index.md").is_file():
-            work = legacy
-        return {"output": str(work)}
+    group = container if os.path.normcase(container.name) == os.path.normcase(group_name) else container / group_name
 
     started = (now or datetime.now()).astimezone()
     timestamp = started.strftime("%Y%m%d%H%M%S")
-    run = work / f"{project}_{timestamp}"
+    run = group / f"{project}_{timestamp}"
     if os.path.lexists(run):
-        raise ValueError(f"Validation directory already exists. Reuse its paths or resolve a new timestamp: {run}")
+        raise ValueError(f"Handover directory already exists. Reuse it for the same run or resolve a new timestamp: {run}")
     return {"output": str(run), "run_dir": str(run), "started_at": started.isoformat(timespec="seconds")}
+
+
+def feature_coverage(source, args):
+    result, sources = collect_features(source, args)
+    if args.review is None:
+        return result
+    output = args.output.absolute()
+    note_path(output, "index.md")
+    output = output.resolve()
+    plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))["documents"] if args.plan else {}
+    bodies = {}
+
+    def read_note(name):
+        path = note_path(output, name)
+        if name not in bodies:
+            doc = plan.get(name)
+            if doc is None:
+                bodies[name] = path.read_text(encoding="utf-8-sig")
+            else:
+                previous_body = path.read_text(encoding="utf-8-sig") if path.is_file() else None
+                bodies[name] = render_document(doc, previous_body)
+        return bodies[name]
+
+    index = output / "index.md"
+    linked = file_links(read_note("index.md"), index, output, source, portable=True) | {index}
+
+    def get_note(name):
+        path = note_path(output, name)
+        if path not in linked:
+            raise ValueError(f"Note is not linked from index.md: {name}")
+        return read_note(name)
+
+    records = json.loads(args.review.read_text(encoding="utf-8-sig"))
+    result["feature_review"] = verify_features(result["features"], records, sources, get_note)
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
-    locate = actions.add_parser("destination", help="Suggest paths from the source directory name")
+    locate = actions.add_parser("destination", help="Suggest a dated handover directory")
     locate.add_argument("--root", required=True, type=Path)
-    locate.add_argument("--parent", type=Path, help="Parent directory for the project folder")
-    locate.add_argument("--snapshot", action="store_true", help="Suggest a dated validation directory")
+    locate.add_argument("--parent", type=Path, help="Parent directory or existing project handover folder")
+    # Older callers used --snapshot to request what is now the default.
+    locate.add_argument("--snapshot", action="store_true", help=argparse.SUPPRESS)
     inspect = actions.add_parser("inspect")
     actions.add_parser("validate", help="Check links, headings, return navigation and images in a delivery")
     inspect.add_argument("notes", nargs="+")
@@ -479,17 +510,30 @@ def main():
     check_cmd = actions.add_parser("check", help="Find tracked claims requiring review")
     check_cmd.add_argument("--root", required=True, type=Path)
     check_cmd.add_argument("notes", nargs="*", help="Defaults to the index and its linked notes")
+    features_cmd = actions.add_parser("features", help="Find registrations and check them against handover text")
+    features_cmd.add_argument("--root", required=True, type=Path)
+    features_cmd.add_argument("paths", nargs="+")
+    features_cmd.add_argument("--review", type=Path, help="Source-reviewed JSON keyed by feature id")
+    features_cmd.add_argument("--plan", type=Path, help="Draft JSON to check before saving")
+    add_source_scope_flags(features_cmd)
     args = parser.parse_args()
     if args.action == "destination":
         if args.output is not None:
             parser.error("destination uses --parent. Use --output for an exact document path.")
+    elif args.action == "features":
+        if args.review is not None and args.output is None:
+            parser.error("features --review requires --output")
+        if args.plan is not None and args.review is None:
+            parser.error("features --plan requires --review")
     elif args.output is None:
         parser.error("--output is required for inspect, save, validate and check")
     try:
         if hasattr(args, "root") and not args.root.is_dir():
             raise ValueError("Expected an existing source root")
         if args.action == "destination":
-            result = destination_paths(args.root.resolve(), args.parent, args.snapshot)
+            result = destination_paths(args.root.resolve(), args.parent)
+        elif args.action == "features":
+            result = feature_coverage(args.root.resolve(), args)
         else:
             output = args.output.absolute()
             note_path(output, "index.md")
@@ -507,7 +551,7 @@ def main():
         result = error.report if isinstance(error, SaveError) else {"error": str(error)}
         status = 1
     else:
-        status = int(bool(result.get("delivery_issues")))
+        status = int(bool(result.get("delivery_issues")) or not result.get("feature_review", {}).get("complete", True))
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return status
