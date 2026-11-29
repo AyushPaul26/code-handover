@@ -2,6 +2,16 @@
 
 이 저장소의 `plugins/code-handover/`가 두 클라이언트에서 설치하는 패키지다. Python 3.9 이상이면 코드 탐색 보조 도구를 쓸 수 있다. 세션 시작 훅을 실행하는 환경에는 `node`가 PATH에 있어야 한다.
 
+## 스킬 설치
+
+사용할 프로젝트에서 설치 명령을 실행하고 Codex 또는 Claude Code를 선택한다. 리뷰와 감사에 공용 탐색 도구를 사용하려면 세 스킬을 함께 설치한다.
+
+```sh
+npx skills add dakcoh/code-handover --skill code-handover --skill handover-review --skill handover-audit
+```
+
+새 세션에서 Codex는 `$code-handover`, `$handover-review`, `$handover-audit`로 호출한다. Claude Code는 각 이름 앞에 `/`를 붙인다. 시작 훅까지 사용하려면 아래 플러그인 설치 절차를 따른다.
+
 ## Codex
 
 저장소를 내려받고 루트 폴더에서 로컬 마켓플레이스를 등록한다.
@@ -40,4 +50,4 @@ claude plugin install code-handover@code-handover
 
 스킬 뒤에 분석할 로컬 경로와 요청을 함께 적는다. 세션 시작 훅은 현재 작업 폴더의 `docs/<프로젝트명>_code-handover/` 안에서 `index.md`가 있는 최신 회차를 안내한다. 기존 형식은 프로젝트 폴더 바로 아래의 인덱스와 `docs/code-handover/index.md` 순서로 찾는다. 인덱스 본문 확인과 소스 분석은 실제 작업 요청에서 진행한다.
 
-개발 저장소를 Codex에서 직접 열면 기존 `$code-handover`도 플러그인 본체의 스킬에 연결된다.
+개발 저장소를 Codex에서 직접 열면 `$code-handover-local`로 플러그인 본체의 스킬을 호출한다.

@@ -1,6 +1,8 @@
 ---
-name: code-handover
-description: Map a local service's architecture and business responsibilities or trace a selected workflow and its data changes. Produce an evidence-backed handover in Markdown or chat.
+name: code-handover-local
+description: Run the canonical Code Handover skill directly from its development checkout.
+metadata:
+  internal: "true"
 ---
 
 # 코드 인수인계

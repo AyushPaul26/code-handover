@@ -42,6 +42,14 @@
 
 ## 설치
 
+프로젝트에서 스킬을 바로 설치하려면 아래 명령을 실행합니다.
+
+```sh
+npx skills add dakcoh/code-handover --skill code-handover
+```
+
+### 시작 훅을 포함한 설치
+
 플러그인 버전 **0.1.0** · [릴리스 노트](https://github.com/dakcoh/code-handover/releases/tag/v0.1.0)
 
 ```sh
@@ -66,7 +74,7 @@ claude plugin install code-handover@code-handover
 
 > 이 프로젝트 전체를 인수인계 문서로 정리해줘. 첫 장에 주요 업무, 기술과 버전을 보여주고 결과는 `docs/` 아래에 저장해줘.
 
-새 채팅에서 Codex는 `$code-handover:code-handover`, Claude Code는 `/code-handover:code-handover`와 함께 요청을 입력합니다. 상위 폴더를 지정하면 그 아래 프로젝트 폴더와 날짜별 회차 폴더를 만듭니다. 결과 폴더를 직접 지정하거나 채팅으로만 받을 수도 있습니다.
+스킬을 바로 설치했다면 새 채팅에서 Codex의 `$code-handover` 또는 Claude Code의 `/code-handover`와 함께 요청을 입력합니다. 플러그인 설치 시에는 `$code-handover:code-handover` 또는 `/code-handover:code-handover`를 사용합니다. 상위 폴더를 지정하면 그 아래 프로젝트 폴더와 날짜별 회차 폴더를 만듭니다. 결과 폴더를 직접 지정하거나 채팅으로만 받을 수도 있습니다.
 
 | 알고 싶은 것 | 이렇게 요청하세요 |
 |---|---|
