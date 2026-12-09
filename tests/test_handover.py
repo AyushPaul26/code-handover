@@ -240,8 +240,8 @@ class SaveTests(WorkspaceTestCase):
 class DestinationTests(unittest.TestCase):
     def test_new_runs_use_the_project_folder_and_distinct_timestamps(self):
         with TemporaryDirectory() as temp:
-            source = Path(temp) / "sample%app"
-            parent = Path(temp) / "output"
+            source = Path(temp).resolve() / "sample%app"
+            parent = Path(temp).resolve() / "output"
             scheduled = datetime(2026, 11, 26, 8, 9, 7).astimezone()
             stable = parent / "sample%app_code-handover"
             resolved = destination_paths(source, parent, now=scheduled)
@@ -260,7 +260,7 @@ class DestinationTests(unittest.TestCase):
 
     def test_repository_default_uses_project_directory_with_legacy_present(self):
         with TemporaryDirectory() as temp:
-            source = Path(temp) / "project"
+            source = Path(temp).resolve() / "project"
             legacy = source / "docs/code-handover"
             legacy.mkdir(parents=True)
             (legacy / "index.md").touch()

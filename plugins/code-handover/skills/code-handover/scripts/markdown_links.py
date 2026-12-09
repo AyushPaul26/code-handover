@@ -47,6 +47,7 @@ def destination(text):
 
 
 def file_links(body, note, output, source, *, portable=False, fragments=None):
+    output = output.resolve()
     markdown = CODE.sub("", body)
     if portable and re.search(r"https?://|file://|(?<!\w)www\.|<\s*(?:a|img)\b", markdown, re.I):
         raise ValueError(f"Use Markdown links inside the handover folder and cite source as text: {note.name}")

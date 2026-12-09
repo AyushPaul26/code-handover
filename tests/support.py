@@ -33,7 +33,7 @@ class WorkspaceTestCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         state = patch.dict("os.environ", {"CODE_HANDOVER_STATE_DIR": str(self.root / "state")})
         state.start()
         self.addCleanup(state.stop)
