@@ -1,17 +1,20 @@
 """Check source registrations against source-reviewed statements in a handover."""
 
+from collections import Counter
+from fnmatch import fnmatchcase
 from html.parser import HTMLParser
 import re
 
 from evidence_changes import SourceBlocks, capture_claims
 from java_evidence import PAGE_SUFFIXES
 from nuxt_requests import NUXT_CONFIG, fields, literal
-from probe import feature_entry_kind, is_test_path, source_files
+from path_roles import feature_entry_kind, is_test_path
+from source_scope import source_files
 from source_lex import CLIENT_FILES, MARKUP_COMMENT, SCRIPT_BLOCK, blank, client_views
 from web_links import facts
 
 
-LOCAL_URL = re.compile(r"/(?!/)[\w./~%:@*?=&+#{}\[\]()-]*")
+LOCAL_URL = re.compile(r"/(?!/)[\w./~%:@*?=&+#{}\[\]()$-]*")
 NUXT_EXPORT = re.compile(r"\bexport\s+default\s+defineNuxtConfig\s*\(\s*\{")
 PROPERTY = re.compile(r'''\s*("[^"\n]+"|'[^'\n]+'|[A-Za-z_]\w*)\s*:\s*''')
 STYLE = re.compile(r"<style\b[^>]*>[\s\S]*?(?:</style\s*>|\Z)", re.I)
@@ -27,7 +30,9 @@ HIDDEN_MARKDOWN = re.compile(
     re.M | re.S,
 )
 LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+LISTED_LIMIT = 25
 MANUAL = re.compile(r"manual:[\w./-]+")
+JSX_HANDLER = re.compile(r"(?<=\s)(on[A-Z]\w*)\s*=\s*\{")
 
 
 def local_url(value):
@@ -116,6 +121,22 @@ class TemplateFeatures(HTMLParser):
                                          binding=binding, conditions=guards))
 
 
+def jsx_actions(name, source, code):
+    """Event handlers written as JSX attributes, e.g. onClick={save}."""
+    for match in JSX_HANDLER.finditer(code):
+        depth, end = 0, match.end() - 1
+        for end in range(match.end() - 1, len(code)):
+            depth += (code[end] == "{") - (code[end] == "}")
+            if not depth:
+                break
+        else:
+            continue
+        binding = " ".join(source[match.end():end].split())
+        if binding:
+            yield row(name, code.count("\n", 0, match.start()) + 1, "action", f"{match[1]} {binding}",
+                      binding=binding, conditions={})
+
+
 def source_features(path, kind, lines):
     name, suffix = path.as_posix(), path.suffix.lower()
     body = "\n".join(lines)
@@ -136,13 +157,15 @@ def source_features(path, kind, lines):
                 target = literal(match[1])
                 if not code[match.start()].isspace() and local_url(target):
                     yield row(name, code.count("\n", 0, match.start()) + 1, "navigation", target)
+        if suffix in {".tsx", ".jsx"}:
+            yield from jsx_actions(name, source, code)
         if suffix in {".tsx", ".jsx"} and any(not code[m.start()].isspace()
                                               for m in REACT_ROUTER_IMPORT.finditer(source)):
             for match in REACT_ROUTE.finditer(source):
                 target = literal(match[1] or match[2])
                 if code[match.start()] == "<" and local_url(target):
                     yield row(name, code.count("\n", 0, match.start()) + 1, "route", target)
-    if kind in {"server_handler", "runtime_registration", "web_registration"}:
+    if kind in {"server_handler", "runtime_registration", "web_registration"} or suffix == ".java":
         for line, role, entry in facts(path, lines):
             if role == "handler" and entry is not None:
                 yield row(name, line, "route", entry)
@@ -158,15 +181,20 @@ def collect_features(root, args):
             continue
         suffix = path.suffix.lower()
         kind = feature_entry_kind(path)
-        if (suffix not in PAGE_SUFFIXES | CLIENT_FILES | {".vue"}
-                and not (suffix == ".java" and kind == "server_handler")):
+        if suffix not in PAGE_SUFFIXES | CLIENT_FILES | {".vue", ".java"}:
             continue
         lines = sources.read(path.as_posix())
         if lines is not None:
             for feature in source_features(path, kind, lines):
                 discovered.setdefault(feature["id"], feature)
     sources.coverage["paths_listed"] = listed
-    return {"features": list(discovered.values()), "coverage": sources.coverage}, sources
+    features = list(discovered.values())
+    by_file = {}
+    for feature in features:
+        by_file[feature["path"]] = by_file.get(feature["path"], 0) + 1
+    summary = {"by_kind": dict(sorted(Counter(feature["kind"] for feature in features).items())),
+               "busiest_files": dict(sorted(by_file.items(), key=lambda item: (-item[1], item[0]))[:10])}
+    return {"features": features, "summary": summary, "coverage": sources.coverage}, sources
 
 
 def normalize(text):
@@ -213,12 +241,34 @@ def required_text(record, feature, sources):
     return statement
 
 
+def expand_patterns(records, by_id, invalid):
+    """Let one `unverified` record cover every feature id matching a `*` pattern.
+
+    Only an honest gap can be set in bulk: documented and supporting records each need their own evidence.
+    Explicit ids always win over a pattern.
+    """
+    expanded = {key: record for key, record in records.items() if "*" not in key}
+    for key, record in records.items():
+        if "*" not in key:
+            continue
+        if not isinstance(record, dict) or record.get("status") != "unverified":
+            invalid[key] = "A pattern with * can only set the unverified status; give documented and supporting records per id"
+            continue
+        matches = [feature_id for feature_id in by_id if fnmatchcase(feature_id, key) and feature_id not in expanded]
+        if not matches:
+            invalid[key] = "The pattern matches no feature without its own record"
+        for feature_id in matches:
+            expanded[feature_id] = record
+    return expanded
+
+
 def verify_features(features, records, sources, get_note):
     if not isinstance(records, dict):
         raise ValueError("Expected a JSON object keyed by discovered feature id or manual:<name>")
     by_id = {feature["id"]: feature for feature in features}
-    missing = sorted(by_id.keys() - records.keys())
     invalid, unverified = {}, {}
+    records = expand_patterns(records, by_id, invalid)
+    missing = sorted(by_id.keys() - records.keys())
     checked, supporting, sections = [], [], {}
     for key, record in records.items():
         feature = by_id.get(key)
@@ -259,6 +309,15 @@ def verify_features(features, records, sources, get_note):
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
             invalid[key] = str(error)
     skipped = sorted(sources.coverage["skipped"])
-    return {"checked": checked, "supporting": supporting, "unverified": unverified, "missing": missing,
-            "invalid": invalid, "skipped": skipped,
-            "complete": bool(checked) and not (missing or invalid or unverified or skipped)}
+    report = {"checked": checked, "supporting": supporting, "unverified": unverified, "missing": missing,
+              "invalid": invalid, "skipped": skipped,
+              "complete": bool(checked) and not (missing or invalid or unverified or skipped)}
+    # A large review would repeat hundreds of ids; keep a sample and the totals.
+    for name in ("checked", "supporting", "unverified"):
+        if len(report[name]) > LISTED_LIMIT:
+            report[f"{name}_total"] = len(report[name])
+            report[name] = (list(report[name])[:LISTED_LIMIT] if isinstance(report[name], list)
+                            else dict(list(report[name].items())[:LISTED_LIMIT]))
+    if "unverified_total" in report:
+        report["unverified_by_reason"] = dict(Counter(unverified.values()).most_common(10))
+    return report

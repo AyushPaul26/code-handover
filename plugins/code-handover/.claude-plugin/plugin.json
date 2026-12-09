@@ -1,5 +1,18 @@
 {
   "name": "code-handover",
-  "version": "0.1.0",
-  "description": "Map service responsibilities, trace Java web workflows, and review code-backed handover notes."
+  "version": "0.2.0",
+  "description": "Map service responsibilities, trace Java web workflows, and review code-backed handover notes.",
+  "author": {
+    "name": "dakcoh"
+  },
+  "homepage": "https://github.com/dakcoh/code-handover",
+  "repository": "https://github.com/dakcoh/code-handover",
+  "license": "MIT",
+  "keywords": [
+    "handover",
+    "code-analysis",
+    "documentation",
+    "java",
+    "nuxt"
+  ]
 }

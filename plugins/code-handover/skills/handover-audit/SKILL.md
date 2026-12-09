@@ -1,6 +1,7 @@
 ---
 name: handover-audit
 description: Audit a service's handover readiness by mapping ownership, important entry points, documentation coverage, potentially unused Java code, and unresolved business or runtime boundaries across the repository.
+tags: [handover, audit, documentation, dead-code, onboarding]
 ---
 
 # 인수인계 감사

@@ -3,263 +3,20 @@
 import argparse
 from contextlib import contextmanager, ExitStack
 from datetime import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-from string import Template
 import sys
 import tempfile
-from urllib.parse import unquote, urlsplit
-from xml.etree import ElementTree
 
-from probe import add_source_scope_flags, link_or_junction
-from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note, unpack
+from probe import add_source_scope_flags
+from document_render import render_document
+from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note
 from feature_coverage import collect_features, verify_features
-
-
-MARKER = re.compile(r"<!-- code-handover generated sha256:([0-9a-f]{64}) -->\n")
-NOTE = re.compile(r"(?:details/)?(?:flows/)?[a-z0-9]+(?:-[a-z0-9]+)*\.md")
-DEFINITION = re.compile(r"^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$", re.M)
-REFERENCE = re.compile(r"\[([^\]\n]*)\](?:\[([^\]\n]*)\])?(?!\()", re.M)
-CODE = re.compile(r"^[ ]{0,3}(?P<fence>\x60{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|(?P<tick>\x60+)[^\n]*?(?P=tick)", re.M | re.S)
-TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "references" / "templates"
-TEMPLATE_NAMES = {"index", "architecture", "component", "flow"}
-NARRATIVE = {"overview", "role", "outcome", "workflow", "boundaries", "data_flow", "business_map",
-             "structure", "responsibilities", "first_checks", "recovery"}
-FILE_TOKEN = re.compile(r"(?:[\w.-]+/)*[\w-]+\.[\w.-]+(?::\d+(?:[-–]\d+)?)?")
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def note_path(output, name):
-    if (not isinstance(name, str) or not NOTE.fullmatch(name)
-            or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", Path(name).stem)):
-        raise ValueError(f"Invalid note name: {name}")
-    path = output / name
-    ancestry = [path, *(parent for parent in path.parents if parent.is_relative_to(output))]
-    for part in reversed(ancestry):
-        if os.path.lexists(part) and link_or_junction(part):
-            raise ValueError(f"Linked output path: {part}")
-    return path
-
-
-def state_file(path):
-    location = os.environ.get("CODE_HANDOVER_STATE_DIR")
-    if location:
-        root = Path(location)
-    elif os.environ.get("LOCALAPPDATA"):
-        root = Path(os.environ["LOCALAPPDATA"]) / "CodeHandover"
-    else:
-        root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "code-handover"
-    key = digest(os.path.normcase(str(path.resolve())).encode())
-    return root / "notes" / f"{key}.json"
-
-
-def recovery_records(path):
-    try:
-        data = state_file(path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    return json.loads(data)
-
-
-def snapshot(path):
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return {"state": "missing", "revision": None}, "", None
-    rev = digest(data)
-    try:
-        body = data.decode("utf-8-sig").replace("\r\n", "\n")
-    except UnicodeDecodeError:
-        return {"state": "manual", "revision": rev}, "", None
-    marker = MARKER.match(body)
-    if marker:
-        body = body[marker.end():]
-        state = "generated" if digest(body.encode()) == marker[1] else "edited"
-        evidence, visible = unpack(body) if state == "generated" else (None, body)
-        return {"state": state, "revision": rev, "legacy": True}, visible, evidence
-    records = recovery_records(path)
-    checksum = digest(body.encode())
-    state = "generated" if checksum in records else "edited" if records else "manual"
-    return {"state": state, "revision": rev}, body, records.get(checksum)
-
-
-def save_record(path, records):
-    target = state_file(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with ExitStack() as cleanup:
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
-            staged = Path(temp.name)
-            cleanup.callback(staged.unlink, missing_ok=True)
-            temp.write(json.dumps(records, ensure_ascii=False).encode("utf-8"))
-        os.replace(staged, target)
-
-
-def destination(text):
-    text = text.lstrip()
-    if text.startswith("<"):
-        end = text.find(">")
-        if end < 0:
-            raise ValueError("Unclosed Markdown link destination")
-        return text[1:end]
-    depth = 0
-    chars = []
-    for char in text:
-        if char.isspace() or (char == ")" and not depth):
-            break
-        depth += (char == "(") - (char == ")")
-        chars.append(char)
-    if depth:
-        raise ValueError("Unbalanced parentheses in Markdown link")
-    return "".join(chars)
-
-
-def render_document(doc, previous_body=None):
-    if "template" not in doc:
-        return doc["body"]
-    name = doc["template"]
-    if name not in TEMPLATE_NAMES or "body" in doc:
-        raise ValueError("Choose a known document template and supply sections instead of body")
-    template = Template((TEMPLATE_DIR / f"{name}.md").read_text(encoding="utf-8"))
-    sections = doc["sections"]
-    required = {match["named"] for match in template.pattern.finditer(template.template)}
-    if (previous_body is not None and name == "index"
-            and sections.keys() == required - {"business_map", "stack"}):
-        # An unmodified older plan can be replayed. A revised index needs the new fields.
-        earlier = re.sub(r"^## [^\n]+\n\n\$(business_map|stack)\n\n", "", template.template, flags=re.M)
-        if Template(earlier).substitute({k: v.strip() for k, v in sections.items()}) == previous_body:
-            return previous_body
-    if sections.keys() != required:
-        raise ValueError(f"Expected these sections for {name}: {', '.join(sorted(required))}")
-    for key, value in sections.items():
-        if (not isinstance(value, str) or not value.strip()
-                or (key == "title" and "\n" in value)
-                or re.search(r"^\s*#{1,2}\s+", CODE.sub("", value), re.M)):
-            raise ValueError(f"Provide nonempty {key} without additional level-one or level-two headings")
-        if key in NARRATIVE:
-            words = re.split(r"[\s*,|\x60]+", value.strip())
-            tokens = [word for word in words if word and word != "-"]
-            if tokens and all(FILE_TOKEN.fullmatch(word) for word in tokens):
-                raise ValueError(f"Explain the behavior in {key} before citing files")
-    return template.substitute({key: value.strip() for key, value in sections.items()})
-
-
-def file_links(body, note, output, source, *, portable=False, fragments=None):
-    markdown = CODE.sub("", body)
-    if portable and re.search(r"https?://|file://|(?<!\w)www\.|<\s*(?:a|img)\b", markdown, re.I):
-        raise ValueError(f"Use Markdown links inside the handover folder and cite source as text: {note.name}")
-    definitions = {m[1].casefold(): m[2] for m in DEFINITION.finditer(markdown)}
-    markdown = DEFINITION.sub("", markdown)
-    targets = [destination(markdown[m.end():]) for m in re.finditer(r"\]\(", markdown)]
-    for match in REFERENCE.finditer(markdown):
-        label = (match[2] or match[1]).casefold()
-        if label in definitions:
-            targets.append(destination(definitions[label]))
-        elif match[2] is not None:
-            raise ValueError(f"Unknown link reference in {note.name}: {label}")
-    result = set()
-    for target in targets:
-        dest = urlsplit(target)
-        local = unquote(dest.path)
-        if portable and (dest.netloc or dest.scheme or local.startswith(("/", "\\")) or "\\" in local):
-            raise ValueError(f"Use a relative link inside the handover folder in {note.name}: {target}")
-        if dest.netloc or dest.scheme or not (dest.path or dest.fragment):
-            continue
-        path = (note.parent / local).resolve() if local else note
-        if not path.is_relative_to(output) and (portable or not path.is_relative_to(source)):
-            raise ValueError(f"Link outside handover folder in {note.name}: {dest.path}")
-        if portable:
-            relative = path.relative_to(output)
-            image_dir = relative.parts[:1] == ("assets",) or relative.parts[:2] == ("details", "assets")
-            if not NOTE.fullmatch(relative.as_posix()) and not (
-                    image_dir and relative.suffix.lower() in {".svg", ".png"}):
-                raise ValueError(f"Link to a handover note or image in {note.name}: {dest.path}")
-        result.add(path)
-        if fragments is not None and dest.fragment and path.suffix == ".md":
-            fragments.append((path, unquote(dest.fragment)))
-    return result
-
-
-def heading_ids(body):
-    ids = set()
-    for match in re.finditer(r"^ {0,3}#{1,6}[ \t]+(.+)$", CODE.sub(
-            lambda m: "" if m["fence"] else m[0].strip("\x60"), body), re.M):
-        heading = re.sub(r"[ \t]+#+[ \t]*$", "", match[1]).strip().lower()
-        heading = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
-        base = re.sub(r"[^\w -]", "", heading).replace(" ", "-")
-        slug = base
-        n = 0
-        while slug in ids:
-            n += 1
-            slug = f"{base}-{n}"
-        ids.add(slug)
-    return ids
-
-
-def verified_links(body, note, output, planned, headings, issues=None):
-    fragments = []
-    targets = file_links(body, note, output, output, portable=True, fragments=fragments)
-    errors = []
-    for target in sorted(targets):
-        if target not in planned and not target.is_file():
-            errors.append(f"Broken file link in {note.name}: {target.relative_to(output)}")
-    for target, fragment in fragments:
-        if target not in headings:
-            if target not in planned and not target.is_file():
-                continue
-            target_body = planned[target] if target in planned else target.read_text(encoding="utf-8-sig")
-            headings[target] = heading_ids(target_body)
-        if fragment not in headings[target]:
-            errors.append(f"Unknown heading in {note.name}: {target.relative_to(output)}#{fragment}")
-    if issues is not None:
-        issues.extend(errors)
-    elif errors:
-        raise ValueError("\n".join(errors))
-    return targets
-
-
-def validate_delivery(output):
-    """Read published Markdown and assets using only the delivery directory."""
-    index = note_path(output, "index.md")
-    notes = [index]
-    headings, images, issues = {}, set(), {}
-    for path in notes:
-        name = path.relative_to(output).as_posix()
-        try:
-            body = path.read_text(encoding="utf-8-sig")
-            problems = []
-            targets = verified_links(body, path, output, {}, headings, problems)
-            for target in sorted(targets):
-                if not target.is_file():
-                    continue
-                if target.suffix == ".md" and target not in notes:
-                    notes.append(target)
-                elif target.suffix.lower() in {".png", ".svg"}:
-                    images.add(target)
-            if path != index and index not in targets:
-                problems.append("Missing return link to index.md")
-            if problems:
-                issues[name] = "\n".join(problems)
-        except (ValueError, OSError) as error:
-            issues[name] = str(error)
-    for image in sorted(images):
-        try:
-            if image.suffix.lower() == ".svg":
-                if ElementTree.parse(image).getroot().tag.split("}")[-1] != "svg":
-                    raise ValueError("Expected an SVG root element")
-            else:
-                with image.open("rb") as stream:
-                    if stream.read(8) != b"\x89PNG\r\n\x1a\n":
-                        raise ValueError("Invalid PNG signature")
-        except (ElementTree.ParseError, OSError, ValueError) as error:
-            issues[image.relative_to(output).as_posix()] = str(error)
-    return {"notes_checked": [p.relative_to(output).as_posix() for p in notes],
-            "images_checked": len(images), "delivery_issues": issues}
+from jsonout import dump_json
+from markdown_links import NOTE, file_links, note_path, validate_delivery, verified_links
+from note_state import MARKER, digest, recovery_records, save_record, snapshot
 
 
 class SaveError(ValueError):
@@ -457,6 +214,15 @@ def destination_paths(source, parent=None, *, now=None):
 
 
 def feature_coverage(source, args):
+    result = review_features(source, args)
+    if args.kind:
+        kept = [feature for feature in result["features"] if feature["kind"] in args.kind]
+        result["summary"]["omitted_by_kind_filter"] = len(result["features"]) - len(kept)
+        result["features"] = kept
+    return result
+
+
+def review_features(source, args):
     result, sources = collect_features(source, args)
     if args.review is None:
         return result
@@ -515,6 +281,9 @@ def main():
     features_cmd.add_argument("paths", nargs="+")
     features_cmd.add_argument("--review", type=Path, help="Source-reviewed JSON keyed by feature id")
     features_cmd.add_argument("--plan", type=Path, help="Draft JSON to check before saving")
+    features_cmd.add_argument("--kind", action="append", choices=["route", "form", "navigation", "action", "redirect"],
+                              help="List only these kinds (repeatable). The review still covers every feature; "
+                                   "summary.omitted_by_kind_filter counts the rest")
     add_source_scope_flags(features_cmd)
     args = parser.parse_args()
     if args.action == "destination":
@@ -553,7 +322,7 @@ def main():
     else:
         status = int(bool(result.get("delivery_issues")) or not result.get("feature_review", {}).get("complete", True))
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    print(dump_json(result))
     return status
 
 

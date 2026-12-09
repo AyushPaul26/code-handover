@@ -1,0 +1,6 @@
+<mapper namespace="sample.orders.OrderMapper">
+  <update id="cancelPaid">
+    UPDATE orders SET status = 'CANCELED'
+    WHERE id = #{id} AND status = 'PAID'
+  </update>
+</mapper>

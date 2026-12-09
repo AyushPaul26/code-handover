@@ -1,6 +1,7 @@
 ---
 name: handover-review
 description: Review a selected workflow, change, or existing code-handover document for incorrect or stale claims about routes, business rules, persistence, and downstream effects.
+tags: [handover, code-review, documentation, stale-docs, verification]
 ---
 
 # 인수인계 리뷰

@@ -48,6 +48,6 @@ claude plugin install code-handover@code-handover
 | 변경 또는 기존 인수인계 문서 검토 | `$code-handover:handover-review` | `/code-handover:handover-review` |
 | 인수인계 누락·미확인 경계·미사용 코드 후보 점검 | `$code-handover:handover-audit` | `/code-handover:handover-audit` |
 
-스킬 뒤에 분석할 로컬 경로와 요청을 함께 적는다. 세션 시작 훅은 현재 작업 폴더의 `docs/<프로젝트명>_code-handover/` 안에서 `index.md`가 있는 최신 회차를 안내한다. 기존 형식은 프로젝트 폴더 바로 아래의 인덱스와 `docs/code-handover/index.md` 순서로 찾는다. 인덱스 본문 확인과 소스 분석은 실제 작업 요청에서 진행한다.
+스킬 뒤에 분석할 로컬 경로와 요청을 함께 적는다. 세션 시작 훅은 클라이언트가 알려 주는 세션 작업 폴더(없으면 훅이 실행된 폴더)의 `docs/<프로젝트명>_code-handover/` 안에서 `index.md`가 있는 최신 회차를 안내한다. 기존 형식은 프로젝트 폴더 바로 아래의 인덱스와 `docs/code-handover/index.md` 순서로 찾는다. 인덱스 본문 확인과 소스 분석은 실제 작업 요청에서 진행한다.
 
 개발 저장소를 Codex에서 직접 열면 `$code-handover-local`로 플러그인 본체의 스킬을 호출한다.

@@ -235,6 +235,11 @@ def collect_links(root, args, result, source_files, read_text):
                 app_configs[path.parent].append(script)
         traces = trace_routes(scripts, app_configs, requests, groups, args.limit + 1)
         result["route_traces"] = traces[:args.limit]
+        if "stopped_at" in coverage:
+            for item in result["route_traces"]:
+                if item["boundary"] == "handler_mapping":
+                    # No handler was found, but evidence collection ended early: the search is incomplete.
+                    item["search_stopped_at"] = coverage["stopped_at"]
         if len(traces) > args.limit:
             coverage["route_traces_truncated"] = True
 
@@ -253,4 +258,8 @@ def collect_links(root, args, result, source_files, read_text):
         status = "one_candidate" if targets == 1 and ends.get(left) else "unpaired"
         if targets > 1 and ends.get(left):
             status = "ambiguous"
+        wanted = getattr(args, "status", None)
+        if wanted and status not in wanted:
+            coverage["candidates_filtered_out"] = coverage.get("candidates_filtered_out", 0) + 1
+            continue
         links.append({"family": family, "key": key, "status": status, "evidence": dict(ends)})

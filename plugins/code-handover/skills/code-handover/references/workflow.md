@@ -39,6 +39,15 @@ With Python available, use the packaged writer for all file output. Keep the pla
 
 For standard Markdown pass a template and every section value. The following plan uses the Korean index template. Additional documents use the corresponding template variables.
 
+Section keys by template, in document order:
+
+| template | sections |
+|---|---|
+| `index` | `title`, `overview`, `business_map`, `structure`, `stack`, `navigation`, `first_checks`, `coverage` |
+| `architecture` | `title`, `boundaries`, `components`, `data_flow`, `storage`, `impact`, `evidence`, `coverage` |
+| `component` | `title`, `role`, `responsibilities`, `workflow`, `troubleshooting`, `evidence`, `coverage` |
+| `flow` | `title`, `outcome`, `inputs`, `data_flow`, `recovery`, `evidence`, `coverage` |
+
 An unchanged, previously generated index can be replayed with its earlier section set. When revising it, supply `business_map` and `stack` alongside the other index fields.
 
 ```json
@@ -78,7 +87,7 @@ Track a policy at its use site and in the files that define it. Before saving, a
 
 Write only the readable Markdown. The Python writer keeps fingerprints and evidence metadata in per-user state outside the handover directory. Existing notes with valid embedded metadata switch to clean Markdown on their next save. A copied note without its local state is treated as manual. In the Python-free fallback, document updates require confirmation when ownership cannot be verified.
 
-Run `python handover.py --output <destination> save --root <source> --plan <plan.json>` (or pass the JSON through UTF-8 stdin). Link each selected note from the merged index and retain links to earlier notes. Use inline code for source citations and relative Markdown links for notes and SVG or PNG images. The writer checks links before publication and rejects links that leave the output folder. Check section anchors when adding them. Older plans can still provide `body`; remove outgoing links from old notes when refreshing them.
+Run `python handover.py --output <destination> save --root <source> --plan <plan.json>` (or pass the JSON through UTF-8 stdin). `--output` is a global option: it goes before the subcommand for `save`, `validate`, `check` and `inspect`. `save` writes only Markdown. Write any SVG or PNG yourself under `<destination>/details/assets/` before `validate`, which checks that each image exists and is linked. Link each selected note from the merged index and retain links to earlier notes. Use inline code for source citations and relative Markdown links for notes and SVG or PNG images. The writer checks links before publication and rejects links that leave the output folder. Check section anchors when adding them. Older plans can still provide `body`; remove outgoing links from old notes when refreshing them.
 
 The writer validates the full plan before publishing, skips identical documents and publishes the index last. A conflict reports the affected names and current revisions. Only after explicit approval to replace a specific manual file, pass its revision and `--replace <name>`. On interruption use `written` and `pending`, then inspect the current revisions and retry. Each file is published individually. If Python is unavailable, follow the same inspection, collision and index-last rules manually and record that fingerprint checks were unavailable.
 

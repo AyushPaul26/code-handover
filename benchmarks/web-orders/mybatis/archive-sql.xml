@@ -1,0 +1,5 @@
+<mapper namespace="sample.archive.ArchivedOrderMapper">
+  <update id="cancelPaid">
+    UPDATE archived_orders SET archived = 1 WHERE id = #{id}
+  </update>
+</mapper>

@@ -55,8 +55,11 @@ class SourceBlocks:
             raise ValueError("Each source span needs a positive line and its exact reviewed text")
         block = text.replace("\r\n", "\n").split("\n")
         lines = self.read(path)
-        if lines is None or lines[line - 1:line - 1 + len(block)] != block:
-            raise ValueError(f"Reviewed excerpt does not match {path}:{line}")
+        if lines is None:
+            raise ValueError(f"Cannot read {path}: {self.coverage['skipped'].get(path, 'unreadable')}")
+        if lines[line - 1:line - 1 + len(block)] != block:
+            found = lines[line - 1] if line <= len(lines) else f"(the file has only {len(lines)} lines)"
+            raise ValueError(f"Reviewed excerpt does not match {path}:{line}; the file has {found[:80]!r} there")
         return {"path": path, "line": line, "length": len(block), "first": fingerprint(block[0]),
                 "sha256": fingerprint("\n".join(block))}
 

@@ -1,6 +1,7 @@
 ---
 name: code-handover
 description: Map a local service's architecture and business responsibilities for a developer taking it over, or trace a selected workflow and its data changes. Produce an evidence-backed handover in Markdown or chat.
+tags: [handover, documentation, onboarding, architecture, code-analysis]
 ---
 
 # 코드 인수인계
@@ -9,7 +10,7 @@ Use the repository's vocabulary and the user's language. Give the next developer
 
 ## Start with the user's choices
 
-Use the specified source root, or the workspace root when the target is unambiguous. For file output, resolve the destination before inspecting source. If omitted, suggest a dated run under `docs/<project>_code-handover/` and wait for the answer. Use the [project directory rules](references/workflow.md#choose-a-document-directory) to create a dated run under the agreed folder. Reuse an explicitly chosen existing document directory for a refresh. An exact document path or chat-only request settles the choice.
+Use the specified source root, or the workspace root when the target is unambiguous. For file output, resolve the destination before inspecting source. If omitted, suggest a dated run under `docs/<project>_code-handover/` and wait for the answer. Use the [project directory rules](references/workflow.md#choose-a-document-directory) to create a dated run under the agreed folder. Reuse an explicitly chosen existing document directory for a refresh. An exact document path or chat-only request settles the choice: pass an exact folder as `--output` as it is and skip `destination`, which only suggests a new dated run under a parent folder.
 
 Use local files as the analysis basis. Inspect Git metadata only with user approval. If approved, record the checked-out commit and relevant local changes when ascertainable. Otherwise use `분석 시점의 로컬 파일 기준 · Git 미확인`.
 

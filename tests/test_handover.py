@@ -1,0 +1,641 @@
+"""Writer contract: saving and refreshing documents, run destinations, claim change detection and feature coverage."""
+
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import json
+import shutil
+import unittest
+
+from support import WRITER, WorkspaceTestCase, run_cli
+
+import handover
+from handover import SaveError, check, destination_paths, digest, save, snapshot, validate_delivery
+
+
+class SaveTests(WorkspaceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.source = self.root
+        self.out = self.source / "docs"
+        self.docs = {"index.md": {"body": "[A](flows/a.md)\n[B](b.md)"},
+                     "flows/a.md": {"body": "one\n"}, "b.md": {"body": "two"}}
+
+    def write(self, *replace):
+        return save(self.out, self.source, {"documents": self.docs}, replace)
+
+    def test_collision_prevents_all_writes(self):
+        self.out.mkdir()
+        (self.out / "index.md").write_bytes(b"manual")
+        with self.assertRaises(SaveError) as ctx:
+            self.write()
+        self.assertEqual(ctx.exception.report["written"], [])
+        self.assertEqual(list(self.out.iterdir()), [self.out / "index.md"])
+        self.assertEqual((self.out / "index.md").read_bytes(), b"manual")
+
+    def test_partial_refresh_and_idempotency(self):
+        self.assertEqual(self.write()["written"][-1], "index.md")
+        self.assertFalse(self.write()["written"])
+        old = (self.out / "b.md").stat().st_mtime_ns
+        del self.docs["b.md"]
+        note = self.docs["flows/a.md"]
+        note.update(previous=snapshot(self.out / "flows/a.md")[0]["revision"], body="changed")
+        self.assertEqual(self.write()["written"], ["flows/a.md"])
+        self.assertEqual((self.out / "b.md").stat().st_mtime_ns, old)
+        note["body"] = "stale revision"
+        with self.assertRaises(SaveError):
+            self.write()
+
+    def test_manual_edit_requires_named_consent_and_revision(self):
+        self.write()
+        path = self.out / "b.md"
+        path.write_bytes(path.read_bytes() + b"\r\nedit")
+        state, _, _ = snapshot(path)
+        self.assertEqual(state["state"], "edited")
+        with self.assertRaises(SaveError):
+            self.write("b.md")
+        self.docs["b.md"]["previous"] = state["revision"]
+        with self.assertRaises(SaveError):
+            self.write()
+        self.assertEqual(self.write("b.md")["written"], ["b.md"])
+
+    def test_missing_or_lost_link_before_writes(self):
+        self.docs["index.md"]["body"] += "\n[missing](missing.md)"
+        with self.assertRaisesRegex(ValueError, "Broken"):
+            self.write()
+        self.assertFalse(self.out.exists())
+        self.docs["index.md"]["body"] = "[A](flows/a.md) [B](b.md)"
+        self.write()
+        del self.docs["b.md"]
+        self.docs["index.md"] = {"body": "[A](flows/a.md)",
+                                 "previous": snapshot(self.out / "index.md")[0]["revision"]}
+        with self.assertRaisesRegex(ValueError, "retain"):
+            self.write()
+
+    def test_interrupted_publication_retries_before_index(self):
+        publish = handover.publish_new
+
+        def fail_second(src, dst):
+            if dst.name == "a.md":
+                raise OSError("injected failure")
+            publish(src, dst)
+
+        with patch.object(handover, "publish_new", fail_second):
+            with self.assertRaises(SaveError) as ctx:
+                self.write()
+        self.assertEqual(ctx.exception.report["written"], ["b.md"])
+        self.assertFalse((self.out / "index.md").exists())
+        self.assertEqual(self.write()["written"], ["flows/a.md", "index.md"])
+
+    def test_reference_links_require_live_usage_and_nested_paths_resolve(self):
+        assets = self.out / "assets"
+        assets.mkdir(parents=True)
+        (assets / "file(test).svg").touch()
+        self.docs["index.md"]["body"] = "[Alpha][a] [Bravo][b]\n\n[a]: flows/a.md\n[b]: b.md"
+        self.docs["b.md"]["body"] = "![Diagram](assets/file(test).svg)"
+        self.write()
+        del self.docs["b.md"]
+        self.docs["index.md"]["body"] = "[Alpha][a]\n\n[a]: flows/a.md\n[b]: b.md"
+        self.docs["index.md"]["previous"] = snapshot(self.out / "index.md")[0]["revision"]
+        with self.assertRaisesRegex(ValueError, "retain"):
+            self.write()
+
+    def test_rejects_clickable_source_paths_before_writing(self):
+        (self.source / "source.js").touch()
+        for body in ("[source](../source.js#L2)", "https://example.com/source.js",
+                     "[source](file:///C:/source.js)", '<a href="../source.js">source</a>'):
+            with self.subTest(body=body):
+                self.docs["b.md"]["body"] = body
+                with self.assertRaises(ValueError):
+                    self.write()
+                self.assertFalse(self.out.exists())
+        self.docs["b.md"]["body"] = "Source `src/source.js:2`."
+        self.assertIn("b.md", self.write()["written"])
+
+    def test_structured_sections_render_in_template_order(self):
+        sections = {"coverage": "scope", "title": "Handover", "overview": "purpose",
+                    "business_map": "Buyers browse the catalog", "stack": "Java 17 (image tag)",
+                    "structure": "architecture", "navigation": "[A](flows/a.md) [B](b.md)",
+                    "first_checks": "checks"}
+        self.docs["index.md"] = {"template": "index", "sections": sections}
+        removed = sections.pop("coverage")
+        with self.assertRaisesRegex(ValueError, "Expected these sections"):
+            self.write()
+        sections["coverage"] = removed
+        self.write()
+        rendered = (self.out / "index.md").read_text(encoding="utf-8")
+        self.assertEqual([line for line in rendered.splitlines() if line.startswith("#")],
+                         ["# Handover", "## 프로젝트 개요", "## 주요 업무와 사용자 결과", "## 전체 구성", "## 기술 구성과 버전",
+                          "## 구성 요소별 읽기 순서", "## 첫 확인 항목", "## 확인 범위"])
+
+    def test_standard_flow_rejects_file_only_and_publishes_return_link(self):
+        fields = dict.fromkeys(("title", "outcome", "inputs", "data_flow", "recovery", "evidence", "coverage"),
+                               "The reader sees the published catalog.")
+        self.docs["flows/a.md"] = {"template": "flow", "sections": fields}
+        fields["outcome"] = "- `api/app.py`\n- ui/page.htm"
+        with self.assertRaisesRegex(ValueError, "Explain the behavior"):
+            self.write()
+        fields["outcome"] = "The reader sees the published catalog."
+        self.docs["b.md"]["body"] = "[Up](index.md)"
+        self.docs["index.md"]["body"] = "[A](flows/a.md#업무-결과) [B](b.md)"
+        self.write()
+        self.assertFalse(validate_delivery(self.out)["delivery_issues"])
+        self.assertFalse(self.write()["written"])
+        self.docs["index.md"].update(previous=snapshot(self.out / "index.md")[0]["revision"],
+                                     body="[A](flows/a.md#absent) [B](b.md)")
+        with self.assertRaisesRegex(ValueError, "Unknown heading"):
+            self.write()
+
+    def test_old_index_plan_can_be_replayed_but_new_work_needs_current_sections(self):
+        labels = {"overview": "프로젝트 개요", "structure": "전체 구성", "navigation": "구성 요소별 읽기 순서",
+                  "first_checks": "첫 확인 항목", "coverage": "확인 범위"}
+        prior = {key: key for key in labels}
+        text = "# Old\n" + "".join(f"\n## {label}\n\n{prior[key]}\n" for key, label in labels.items())
+        self.docs = {"index.md": {"body": text}}
+        self.write()
+        self.docs["index.md"] = {"template": "index", "sections": {**prior, "title": "Old"}}
+        self.assertFalse(self.write()["written"])
+        self.docs["index.md"]["sections"]["overview"] = "New service"
+        with self.assertRaisesRegex(ValueError, "business_map"):
+            self.write()
+
+    def test_index_requires_the_index_template(self):
+        self.docs["index.md"] = {"template": "flow", "sections": {}}
+        with self.assertRaisesRegex(ValueError, "index template"):
+            self.write()
+
+    def test_details_layout_opens_images_and_returns_to_root_index(self):
+        sections = dict.fromkeys(("title", "outcome", "inputs", "data_flow", "recovery",
+                                 "evidence", "coverage"), "A reader can browse the catalog.")
+        asset = self.out / "details/assets/context.svg"
+        asset.parent.mkdir(parents=True)
+        asset.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+        self.docs = {
+            "index.md": {"body": "[Flow](details/flows/catalog.md) [Architecture](details/architecture.md)"},
+            "details/architecture.md": {
+                "template": "architecture",
+                "sections": dict.fromkeys(("title", "boundaries", "components", "storage",
+                                           "impact", "evidence", "coverage"), "The catalog reads item data.")
+                            | {"data_flow": "![Context](assets/context.svg)"},
+            },
+            "details/flows/catalog.md": {"template": "flow", "sections": sections},
+        }
+        self.write()
+        self.assertEqual([p.name for p in self.out.glob("*.md")], ["index.md"])
+        detail = (self.out / "details/flows/catalog.md").read_text(encoding="utf-8")
+        self.assertIn("(../../index.md)", detail)
+        self.assertEqual(validate_delivery(self.out)["delivery_issues"], {})
+        self.assertEqual(validate_delivery(self.out)["images_checked"], 1)
+        self.assertFalse(self.write()["written"])
+
+    def test_delivery_check_operates_on_copied_files_without_source_or_state(self):
+        assets = self.out / "assets"
+        assets.mkdir(parents=True)
+        (assets / "map.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+        self.docs["flows/a.md"]["body"] = "![map](../assets/map.svg) [index](../index.md)"
+        self.docs["b.md"]["body"] = "[index](index.md)"
+        self.write()
+        copy = self.source / "copy"
+        shutil.copytree(self.out, copy)
+        self.assertEqual(validate_delivery(copy)["delivery_issues"], {})
+        (copy / "assets/map.svg").unlink()
+        (copy / "b.md").write_text("No navigation")
+        issues = validate_delivery(copy)["delivery_issues"]
+        self.assertIn("Broken file link", issues["flows/a.md"])
+        self.assertIn("Missing return link", issues["b.md"])
+
+    def test_legacy_crlf_marker_passes_and_traversal_never_creates_output(self):
+        self.docs["../outside.md"] = {"body": "bad"}
+        with self.assertRaisesRegex(ValueError, "Invalid note name"):
+            self.write()
+        self.assertFalse(self.out.exists())
+        del self.docs["../outside.md"]
+        self.write()
+        target = self.out / "flows/a.md"
+        target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(self.write()["written"], [])
+
+    def test_legacy_note_is_cleaned_and_recognized_without_header(self):
+        self.out.mkdir()
+        body = b"# Legacy\n"
+        file = self.out / "index.md"
+        file.write_bytes(f"<!-- code-handover generated sha256:{digest(body)} -->\n".encode() + body)
+        self.docs = {"index.md": {"body": body.decode(), "previous": snapshot(file)[0]["revision"]}}
+        self.assertEqual(self.write()["written"], ["index.md"])
+        self.assertEqual(file.read_bytes(), body)
+        self.assertEqual(snapshot(file)[0]["state"], "generated")
+        self.assertEqual(list(self.out.iterdir()), [file])
+
+    def test_reverting_to_an_old_body_is_detected_as_a_manual_edit(self):
+        self.write()
+        path = self.out / "b.md"
+        old_body = path.read_bytes()
+        self.docs["b.md"].update(previous=snapshot(path)[0]["revision"], body="updated")
+        self.write()
+        path.write_bytes(old_body)
+        self.assertEqual(snapshot(path)[0]["state"], "edited")
+
+
+class DestinationTests(unittest.TestCase):
+    def test_new_runs_use_the_project_folder_and_distinct_timestamps(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "sample%app"
+            parent = Path(temp) / "output"
+            scheduled = datetime(2026, 11, 26, 8, 9, 7).astimezone()
+            stable = parent / "sample%app_code-handover"
+            resolved = destination_paths(source, parent, now=scheduled)
+            run = stable / "sample%app_20261126080907"
+            self.assertEqual(resolved["output"], str(run))
+            self.assertEqual(resolved["run_dir"], str(run))
+            self.assertEqual(resolved["started_at"], scheduled.isoformat(timespec="seconds"))
+            self.assertEqual(destination_paths(source, stable, now=scheduled), resolved)
+            self.assertFalse(parent.exists())
+            run.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                destination_paths(source, parent, now=scheduled)
+            following = scheduled.replace(second=8)
+            self.assertEqual(destination_paths(source, parent, now=following)["output"],
+                             str(stable / "sample%app_20261126080908"))
+
+    def test_repository_default_uses_project_directory_with_legacy_present(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "project"
+            legacy = source / "docs/code-handover"
+            legacy.mkdir(parents=True)
+            (legacy / "index.md").touch()
+            named = source / "docs/project_code-handover"
+            scheduled = datetime(2026, 11, 26, 8, 9, 7).astimezone()
+            expected = str(named / "project_20261126080907")
+            self.assertEqual(destination_paths(source, now=scheduled)["output"], expected)
+            self.assertFalse(named.exists())
+            named.mkdir()
+            (named / "index.md").touch()
+            self.assertEqual(destination_paths(source, now=scheduled)["output"], expected)
+            self.assertEqual(destination_paths(source, source / "docs", now=scheduled)["output"], expected)
+
+
+class ClaimChangeTests(WorkspaceTestCase):
+    """Source-claim rechecks: which stored explanations need another read after a change."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.root / "docs"
+        self.file = self.root / "Handle.java"
+        self.body = 'void handle() {\n  if (allowed) save();\n}\n'
+        self.file.write_text(self.body)
+        self.docs = {"index.md": {"body": "[Flow](flows/change.md)"},
+                     "flows/change.md": {"body": "Handle saves permitted requests.",
+                                         "claims": {"saves": [{"path": "Handle.java", "line": 1,
+                                                               "text": self.body.rstrip("\n")}],
+                                                    "entry": [{"path": "Handle.java", "line": 1,
+                                                               "text": "void handle() {"}]}}}
+        self.save()
+
+    def save(self):
+        return save(self.out, self.root, {"documents": self.docs})
+
+    def test_one_file_read_for_both_claims_and_legacy_visible(self):
+        self.assertEqual((self.out / "flows/change.md").read_text(), "Handle saves permitted requests.")
+        result = check(self.out, self.root, [])
+        self.assertEqual(result["unchanged_claims"], 2)
+        self.assertEqual(result["note_issues"], {"index.md": "untracked"})
+        self.assertEqual(result["coverage"]["files_read"], ["Handle.java"])
+        self.assertFalse(self.save()["written"])
+
+    def test_body_change_preserving_entry_only_flags_affected_claim(self):
+        self.file.write_text(self.body.replace("allowed", "!allowed"))
+        result = check(self.out, self.root, ["flows/change.md"])
+        change, = result["review"]
+        self.assertEqual((change["claim"], change["evidence"][0]["status"]), ("saves", "changed"))
+        self.assertEqual(result["unchanged_claims"], 1)
+        with self.assertRaisesRegex(ValueError, "excerpt does not match"):
+            self.save()
+
+    def test_moved_ambiguous_missing_and_edited(self):
+        self.file.write_text("\n" + self.body)
+        result = check(self.out, self.root, ["flows/change.md"])
+        self.assertEqual(result["review"][0]["evidence"][0]["current_line"], 2)
+        self.file.write_text("\n" + self.body * 2)
+        self.assertEqual(check(self.out, self.root, ["flows/change.md"])["review"][0]["evidence"][0]["status"],
+                         "ambiguous")
+        self.file.unlink()
+        self.assertEqual(check(self.out, self.root, ["flows/change.md"])["review"][0]["evidence"][0]["status"],
+                         "unavailable")
+        with (self.out / "flows/change.md").open("ab") as dst:
+            dst.write(b"user edit")
+        self.assertEqual(check(self.out, self.root, ["flows/change.md"])["note_issues"], {"flows/change.md": "edited"})
+
+    def test_rebind_after_review_and_no_silent_baseline_drop(self):
+        self.file.write_text(self.body.replace("allowed", "!allowed"))
+        doc = self.docs["flows/change.md"]
+        doc["previous"] = snapshot(self.out / "flows/change.md")[0]["revision"]
+        claims = doc.pop("claims")
+        doc["body"] = "Updated after inspection"
+        with self.assertRaisesRegex(ValueError, "reviewed claims"):
+            self.save()
+        claims["saves"][0]["text"] = self.file.read_text().rstrip("\n")
+        doc["claims"] = claims
+        self.assertEqual(self.save()["written"], ["flows/change.md"])
+        self.assertEqual(check(self.out, self.root, ["flows/change.md"])["review"], [])
+
+    def test_different_source_does_not_read_other_tree(self):
+        result = check(self.out, self.out, ["flows/change.md"])
+        self.assertEqual(result["note_issues"], {"flows/change.md": "different_source_root"})
+        self.assertFalse(result["coverage"]["files_read"])
+
+    def test_cross_file_policy_change_with_unchanged_caller(self):
+        rule = self.root / "Limits.java"
+        before = "static final int FREE_DAYS = 3;"
+        rule.write_text(before)
+        self.file.write_text("check(days > Limits.FREE_DAYS);")
+        doc = self.docs["flows/change.md"]
+        doc["previous"] = snapshot(self.out / "flows/change.md")[0]["revision"]
+        caller = {"path": "Handle.java", "line": 1, "text": self.file.read_text()}
+        doc["claims"] = {"public period": [caller, {"path": rule.name, "line": 1, "text": before}],
+                         "access check is invoked": [caller]}
+        self.save()
+        rule.write_text(before.replace("3", "7"))
+        result = check(self.out, self.root, ["flows/change.md"])
+        review, = result["review"]
+        self.assertEqual(review["claim"], "public period")
+        self.assertEqual(review["evidence"], [{"path": "Limits.java", "line": 1, "length": 1, "status": "changed"}])
+        self.assertEqual(result["unchanged_claims"], 1)
+
+
+OLD = "    '/old-catalog': { redirect: { to: '/catalog', statusCode: 301 } },"
+NEW = "    '/offers': { redirect: { to: '/catalog', statusCode: 301 } },"
+ACTIONS = '''<template>
+  <button :disabled="!canCompare" @click="select('new')">신규</button>
+  <button :disabled="!canCompare" @click="select('rising')">상승폭</button>
+</template>
+<script setup>
+const canCompare = hasPreviousSnapshot === true
+function select(view) { if (canCompare) current.value = view }
+</script>
+'''
+NEW_STATEMENT = "직전 집계가 확인되면 신규 진입을 볼 수 있다."
+RISING_STATEMENT = "직전 집계가 확인되면 순위가 오른 항목을 볼 수 있다."
+
+
+class FeatureCoverageTests(WorkspaceTestCase):
+    """Registrations and source-reviewed statements in a handover."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.root
+        self.source = self.base / "source"
+        self.output = self.base / "output"
+        self.review = self.base / "review.json"
+        self.plan = self.base / "plan.json"
+
+    def put(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def config(self, *rules):
+        return self.put(self.source / "web/nuxt.config.ts",
+                        "export default defineNuxtConfig({\n  routeRules: {\n" + "\n".join(rules) + "\n  }\n})\n")
+
+    def run_features(self, *paths, checks=False, draft=False, code=0):
+        args = []
+        if checks:
+            args.extend(["--output", str(self.output)])
+        args.extend(["features", "--root", str(self.source), *paths])
+        if checks:
+            args.extend(["--review", str(self.review)])
+        if draft:
+            args.extend(["--plan", str(self.plan)])
+        exit_code, report, error = run_cli(WRITER, *args)
+        self.assertEqual(exit_code, code, (report, error))
+        return report
+
+    def draft(self, text):
+        return self.put(self.plan, json.dumps({"documents": {
+            "index.md": {"body": "# Catalog\n\n[Catalog](details/catalog.md)\n"},
+            "details/catalog.md": {"body": "# Catalog work\n\n## 담당 기능\n\n" + text + "\n"},
+        }}, ensure_ascii=False))
+
+    def expectation(self, statement=None, evidence=None, **overrides):
+        result = {"status": "documented", "note": "details/catalog.md", "section": "담당 기능"}
+        if statement is not None:
+            result["statement"] = statement
+        if evidence is not None:
+            result["evidence"] = evidence
+        return result | overrides
+
+    def test_handlers_forms_and_jsx_actions_are_found_whatever_the_file_is_named(self):
+        self.put(self.source / "api/Reports.java",
+                 'package p;\n@RestController\nclass Reports {\n  @GetMapping("/api/reports")\n  Object list() { return 1; }\n}\n')
+        self.put(self.source / "ui/cancel.jsp",
+                 '<form method="post" action="/api/orders/${order.id}/cancel"><button>x</button></form>\n')
+        self.put(self.source / "ui/Cancel.jsx",
+                 'export const Cancel = () => <button onClick={() => { go("/a") }}>x</button>;\n'
+                 '// <button onClick={ignored}>y</button>\n'
+                 'const text = "<b onClick={nope}>";\n')
+        report = self.run_features("api", "ui")
+        self.assertEqual(report["summary"]["by_kind"], {"action": 1, "form": 1, "route": 1})
+        self.assertEqual(sum(report["summary"]["busiest_files"].values()), 3)
+        found = {(item["kind"], item["path"], item["entry"]) for item in report["features"]}
+        self.assertEqual(found, {("route", "api/Reports.java", "GET /api/reports"),
+                                 ("form", "ui/cancel.jsp", "POST /api/orders/${order.id}/cancel"),
+                                 ("action", "ui/Cancel.jsx", 'onClick () => { go("/a") }')})
+
+    def test_new_registration_in_an_existing_file_fails_and_redirect_must_match_source(self):
+        path = self.config(OLD)
+        relative = path.relative_to(self.source).as_posix()
+        one, = self.run_features(relative)["features"]
+        self.assertEqual((one["entry"], one["destination"], one["status_code"], one["line"]),
+                         ("/old-catalog", "/catalog", 301, 3))
+        self.put(self.review, json.dumps({one["id"]: self.expectation()}))
+        self.draft(one["expected_row"])
+        report = self.run_features(relative, checks=True, draft=True)
+        self.assertTrue(report["feature_review"]["complete"])
+        self.assertFalse(self.output.exists())
+        self.draft(one["expected_row"].replace("301", "302"))
+        report = self.run_features(relative, checks=True, draft=True, code=1)
+        self.assertIn(one["id"], report["feature_review"]["invalid"])
+        self.draft(one["expected_row"] + "\n" + one["expected_row"].replace("301", "302"))
+        report = self.run_features(relative, checks=True, draft=True, code=1)
+        self.assertIn("Conflicting redirect", report["feature_review"]["invalid"][one["id"]])
+        self.draft(one["expected_row"])
+        self.config(OLD, NEW)
+        report = self.run_features(relative, checks=True, draft=True, code=1)
+        added = next(entry for entry in report["features"] if entry["entry"] == "/offers")
+        self.assertEqual(report["feature_review"]["missing"], [added["id"]])
+
+    def test_dynamic_redirect_is_never_treated_as_a_fixed_default(self):
+        path = self.config("    '/legacy': { redirect: { to: '/base', statusCode: 301, ...overrides } },")
+        relative = path.relative_to(self.source).as_posix()
+        feature, = self.run_features(relative)["features"]
+        self.assertEqual(feature["kind"], "redirect")
+        self.assertNotIn("expected_row", feature)
+        self.put(self.review, json.dumps({feature["id"]: self.expectation()}))
+        self.draft("The runtime settings supply the destination.")
+        checked = self.run_features(relative, checks=True, draft=True, code=1)
+        self.assertIn(feature["id"], checked["feature_review"]["invalid"])
+
+    def test_manual_feature_and_supporting_action_use_current_evidence(self):
+        relative = "web/pages/catalog.vue"
+        self.put(self.source / relative, ACTIONS)
+        first, second = self.run_features(relative)["features"]
+        evidence = [{"path": relative, "line": first["line"], "text": ACTIONS.splitlines()[first["line"] - 1]}]
+        note = self.expectation(NEW_STATEMENT, evidence)
+        checks = {
+            first["id"]: note,
+            second["id"]: {"status": "supporting", "reason": "A secondary control shares this condition."},
+            "manual:comparison-precondition": note,
+        }
+        self.put(self.review, json.dumps(checks, ensure_ascii=False))
+        self.draft(NEW_STATEMENT)
+        checked = self.run_features(relative, checks=True, draft=True, code=1)
+        self.assertEqual(list(checked["feature_review"]["invalid"]), [second["id"]])
+        second_line = second["line"]
+        checks[second["id"]]["evidence"] = [{"path": relative, "line": second_line,
+                                           "text": ACTIONS.splitlines()[second_line - 1]}]
+        self.put(self.review, json.dumps(checks, ensure_ascii=False))
+        self.assertTrue(self.run_features(relative, checks=True, draft=True)["feature_review"]["complete"])
+
+    def test_pattern_sets_only_an_honest_gap_and_explicit_ids_win(self):
+        relative = "web/pages/catalog.vue"
+        self.put(self.source / relative, ACTIONS)
+        first, second = self.run_features(relative)["features"]
+        gap = {"status": "unverified", "reason": "Page behavior was not reviewed."}
+        self.put(self.review, json.dumps({"web/pages/*#action:*": gap, "web/nothing/*": gap,
+                                          first["id"]: {"status": "unverified", "reason": "Read separately."}}))
+        self.draft("Catalog.")
+        checked = self.run_features(relative, checks=True, draft=True, code=1)["feature_review"]
+        self.assertEqual((checked["missing"], checked["complete"]), ([], False))
+        self.assertEqual(checked["unverified"], {first["id"]: "Read separately.", second["id"]: gap["reason"]})
+        self.assertEqual(list(checked["invalid"]), ["web/nothing/*"])
+        self.put(self.review, json.dumps({"web/pages/*#action:*": {"status": "documented", "note": "x", "section": "y"}}))
+        invalid = self.run_features(relative, checks=True, draft=True, code=1)["feature_review"]["invalid"]
+        self.assertIn("only set the unverified status", invalid["web/pages/*#action:*"])
+
+    def test_large_reviews_report_totals_and_reasons_instead_of_every_id(self):
+        relative = "web/pages/many.vue"
+        buttons = "\n".join(f"  <button @click=\"go{number}()\">b</button>" for number in range(40))
+        self.put(self.source / relative, f"<template>\n{buttons}\n</template>\n")
+        self.put(self.review, json.dumps({"web/pages/*": {"status": "unverified", "reason": "Not reviewed."}}))
+        self.draft("Many.")
+        checked = self.run_features(relative, checks=True, draft=True, code=1)["feature_review"]
+        self.assertEqual((checked["unverified_total"], len(checked["unverified"])), (40, 25))
+        self.assertEqual(checked["unverified_by_reason"], {"Not reviewed.": 40})
+        self.assertEqual(checked["missing"], [])
+
+    def test_kind_filter_trims_the_listing_but_not_the_review(self):
+        relative = "web/pages/catalog.vue"
+        self.put(self.source / relative, ACTIONS + '<a href="/offers">offers</a>\n')
+        report = self.run_features(relative)
+        kinds = {feature["kind"] for feature in report["features"]}
+        self.assertGreater(len(kinds), 1)
+        exit_code, filtered, _ = run_cli(WRITER, "features", "--root", str(self.source), relative, "--kind", "navigation")
+        self.assertEqual(exit_code, 0)
+        self.assertEqual({feature["kind"] for feature in filtered["features"]}, {"navigation"})
+        self.assertEqual(filtered["summary"]["omitted_by_kind_filter"],
+                         len(report["features"]) - len(filtered["features"]))
+        self.assertEqual(filtered["summary"]["by_kind"], report["summary"]["by_kind"])
+
+    def test_missing_and_opposite_action_prose_fail_with_exact_source_evidence(self):
+        relative = "web/pages/catalog.vue"
+        self.put(self.source / relative, ACTIONS)
+        rows = self.run_features("web")["features"]
+        self.assertEqual([row["binding"] for row in rows], ["select('new')", "select('rising')"])
+
+        def assess(row, statement):
+            return self.expectation(statement, [
+                {"path": relative, "line": row["line"], "text": ACTIONS.splitlines()[row["line"] - 1]},
+                {"path": relative, "line": 6, "text": ACTIONS.splitlines()[5]},
+            ])
+
+        records = {row["id"]: assess(row, statement)
+                   for row, statement in zip(rows, (NEW_STATEMENT, RISING_STATEMENT))}
+        self.put(self.review, json.dumps(records, ensure_ascii=False))
+        self.draft(NEW_STATEMENT + "\n\n" + RISING_STATEMENT)
+        report = self.run_features("web", checks=True, draft=True)
+        self.assertTrue(report["feature_review"]["complete"])
+        self.assertEqual(rows[0]["conditions"], {":disabled": "!canCompare"})
+
+        self.draft(NEW_STATEMENT)
+        report = self.run_features("web", checks=True, draft=True, code=1)
+        self.assertEqual(list(report["feature_review"]["invalid"]), [rows[1]["id"]])
+
+        self.draft(NEW_STATEMENT + "\n\n직전 집계가 없어도 순위가 오른 항목을 볼 수 있다.")
+        report = self.run_features("web", checks=True, draft=True, code=1)
+        self.assertEqual(list(report["feature_review"]["invalid"]), [rows[1]["id"]])
+
+        fence = chr(96) * 3
+        self.draft(NEW_STATEMENT + "\n\n" + fence + "\n" + RISING_STATEMENT + "\n" + fence
+                   + "\n<!-- " + RISING_STATEMENT + " -->")
+        report = self.run_features("web", checks=True, draft=True, code=1)
+        self.assertIn(rows[1]["id"], report["feature_review"]["invalid"])
+
+        self.draft(fence + "\n<!-- literal comment example\n" + fence + "\n\n"
+                   + NEW_STATEMENT + "\n\n" + RISING_STATEMENT)
+        self.assertTrue(self.run_features("web", checks=True, draft=True)["feature_review"]["complete"])
+
+        self.draft(NEW_STATEMENT + "\n\n" + RISING_STATEMENT)
+        self.put(self.source / relative, ACTIONS.replace("hasPreviousSnapshot === true", "hasPreviousSnapshot === false"))
+        report = self.run_features("web", checks=True, draft=True, code=1)
+        self.assertEqual(set(report["feature_review"]["invalid"]), records.keys())
+
+    def test_published_note_must_be_reachable_and_unverified_is_incomplete(self):
+        path = self.config(OLD)
+        relative = path.relative_to(self.source).as_posix()
+        entry, = self.run_features("web")["features"]
+        self.put(self.review, json.dumps({entry["id"]: self.expectation()}))
+        self.put(self.output / "index.md", "# Index with no link")
+        self.put(self.output / "details/catalog.md", "# Catalog\n\n## 담당 기능\n\n" + entry["expected_row"])
+        checked = self.run_features("web", checks=True, code=1)
+        self.assertIn(entry["id"], checked["feature_review"]["invalid"])
+        self.put(self.output / "index.md", "# Index\n\n[Catalog](details/catalog.md)")
+        self.assertTrue(self.run_features(relative, checks=True)["feature_review"]["complete"])
+
+        self.put(self.review, json.dumps({entry["id"]: {"status": "unverified", "reason": "check active config"}}))
+        checked = self.run_features("web", checks=True, code=1)
+        self.assertEqual(checked["feature_review"]["unverified"], {entry["id"]: "check active config"})
+
+    def test_relevant_registrations_across_web_stacks(self):
+        self.config("    // '/ignored': { redirect: { to: '/catalog', statusCode: 301 } },", OLD)
+        self.put(self.source / "web/pages/catalog.vue", '''<template>
+<!-- <button @click="ignoreComment()">X</button> -->
+<NuxtLink to="/catalog">Catalog</NuxtLink>
+<button @click.prevent="openCatalog()">Catalog</button>
+</template>
+<script setup>
+const example = '<button @click="ignoreScript()">X</button>'
+</script>
+''')
+        self.put(self.source / "web/src/App.tsx", '''import { Route } from 'react-router-dom'
+export function App() {
+  return <Route path="/saved" element={<Saved />} />
+}
+const staticRoute = <Route data-path="/fallback" path={'/catalog'} element={<Catalog />} />
+const runtimeRoute = <Route path={'/dynamic' + suffix} element={<ComputedPage />} />
+''')
+        self.put(self.source / "web/server.js", "app.get('/items', listItems)")
+        self.put(self.source / "server/ItemController.java", '''package demo;
+@RestController
+@RequestMapping("/catalog")
+public class ItemController {
+    @GetMapping("/items")
+    public String items() { return "items"; }
+}
+''')
+        self.put(self.source / "legacy/catalog.htm", '''<form action="/catalog" method="post">
+    <button onclick="checkForm()">Search</button>
+</form>
+''')
+        actual = self.run_features("web", "legacy", "server")["features"]
+        pairs = {(record["kind"], record["entry"]) for record in actual}
+        self.assertIn(("redirect", "/old-catalog"), pairs)
+        self.assertIn(("navigation", "/catalog"), pairs)
+        self.assertEqual({entry for kind, entry in pairs if kind == "route"},
+                         {"/saved", "/catalog", "GET /items", "GET /catalog/items"})
+        self.assertIn(("form", "POST /catalog"), pairs)
+        self.assertEqual({row["binding"] for row in actual if row["kind"] == "action"}, {"openCatalog()", "checkForm()"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,42 +2,25 @@
 
 import argparse
 from collections import defaultdict
-from fnmatch import fnmatchcase
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 
 from web_links import collect_links
 from source_lex import uncomment_lines
 from unused_java import private_method_hints
-from java_evidence import CLIENT_SUFFIXES, PAGE_SUFFIXES, SOURCE_SUFFIXES, hints
+from java_evidence import CLIENT_SUFFIXES, SOURCE_SUFFIXES, hints
+from path_roles import candidate_roles, feature_entry_kind, is_test_path
+from source_scope import source_files, source_path
+from jsonout import dump_json
 
 
-EXCLUDED_DIRS = {
-    ".git", ".hg", ".svn", ".gradle", ".nuxt", ".next", ".output", ".venv",
-    "__pycache__", "node_modules", "vendor",
-    ".idea", "playwright-report", "test-results",
-}
-OUTPUT_DIRS = {"build", "dist", "target", "coverage"}
-SOURCE_DIRS = {"src", "pages", "components"}
-SECRET_SUFFIXES = {".key", ".pem", ".p12", ".pfx", ".jks", ".tfstate", ".kdbx"}
-JAVA_BUILD_NAMES = {"pom.xml", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties"}
-MANIFEST_NAMES = JAVA_BUILD_NAMES | {
-    "package.json", "pnpm-workspace.yaml", "pyproject.toml", "requirements.txt",
-    "go.mod", "go.work", "cargo.toml", "gemfile", "composer.json",
-}
-DEPLOYMENT_NAMES = {
-    "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
-    "web.xml", "serverless.yml", "serverless.yaml",
-}
-ENTRY_WORDS = {
-    "api", "controller", "controllers", "consumer", "consumers", "handler",
-    "handlers", "job", "jobs", "listener", "listeners", "route", "routes",
-    "router", "routers", "subscriber", "subscribers",
-}
+BACKGROUND_ANNOTATION = re.compile(
+    r"@(?:Scheduled|EventListener|TransactionalEventListener|KafkaListener|RabbitListener|JmsListener|SqsListener)\b")
+DATA_ANNOTATION = re.compile(r"@(?:Entity|Embeddable|MappedSuperclass|Document|Table)\b")
+REQUEST_ANNOTATION = re.compile(
+    r"@(?:RestController|Controller|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|WebServlet)\b")
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_LINE_CHARS = 300
 
@@ -47,155 +30,6 @@ def positive(value):
     if number < 1:
         raise argparse.ArgumentTypeError("Expected a positive integer.")
     return number
-
-
-def is_manifest(path):
-    return path.name.lower() in MANIFEST_NAMES or path.suffix.lower() in {".sln", ".csproj", ".fsproj"}
-
-
-def excluded(root, path):
-    name = path.name.lower()
-    if (name in EXCLUDED_DIRS or name.startswith(".env") or name == ".jqwik-database"
-            or path.suffix.lower() in SECRET_SUFFIXES | {".log"}):
-        return True
-    if name not in OUTPUT_DIRS:
-        return False
-    parents = tuple(path.relative_to(root).parents)
-    for index, parent in enumerate(parents):
-        if parent.name.lower() in SOURCE_DIRS:
-            # A nested manifest starts a new module inside the outer source tree.
-            return any(
-                is_manifest(entry) and not link_or_junction(entry) and entry.is_file()
-                for directory in parents[:index + 1]
-                for entry in (root / directory).iterdir()
-            )
-    return True
-
-
-def link_or_junction(path):
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    )
-
-
-def source_path(root, name):
-    relative = Path(name)
-    if relative.anchor or ".." in relative.parts:
-        raise ValueError(f"Invalid source-relative path: {name}")
-    path = root
-    for part in relative.parts:
-        path /= part
-        if excluded(root, path):
-            raise ValueError(f"Invalid source-relative path: {name}")
-        if link_or_junction(path):
-            raise ValueError(f"Source path crosses a link or reparse point: {name}")
-    return path
-
-
-def walk_files(root, path, omitted):
-    def fail(error):
-        raise error
-
-    for current, dirs, files in os.walk(path, onerror=fail):
-        directory = Path(current)
-        dirs[:] = sorted(
-            name for name in dirs
-            if directory / name not in omitted
-            and not excluded(root, directory / name)
-            and not link_or_junction(directory / name)
-        )
-        for name in sorted(files):
-            candidate = directory / name
-            if not excluded(root, candidate) and not link_or_junction(candidate) and candidate.is_file():
-                yield candidate
-
-
-def source_files(root, args):
-    scopes = [source_path(root, name) for name in args.paths]
-    omitted = [Path(name) for name in args.exclude]
-    if any(path.anchor or not path.parts or ".." in path.parts for path in omitted):
-        raise ValueError("--exclude requires a source-relative path below the root.")
-    omitted = {root / path for path in omitted}
-    seen = set()
-    for scope in scopes:
-        if omitted.intersection((scope, *scope.parents)):
-            continue
-        if not scope.is_dir() and not scope.is_file():
-            raise ValueError(f"Expected a file or directory: {scope}")
-        candidates = walk_files(root, scope, omitted) if scope.is_dir() else (scope,)
-        for path in candidates:
-            relative = path.relative_to(root)
-            if relative in seen or path in omitted:
-                continue
-            seen.add(relative)
-            if not args.name or any(fnmatchcase(path.name, pattern) for pattern in args.name):
-                yield relative
-
-
-def path_words(text):
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
-    return set(re.findall(r"[a-z]+", spaced.lower()))
-
-
-def java_roles(path, words, stem_words):
-    name = path.name.lower()
-    suffix = path.suffix.lower()
-    if name in JAVA_BUILD_NAMES or name == "module-info.java":
-        yield "java_build"
-    if suffix in PAGE_SUFFIXES:
-        yield "java_view"
-    if suffix in CLIENT_SUFFIXES:
-        yield "web_client"
-    if name == "web.xml" or name.endswith("-servlet.xml"):
-        yield "java_web_config"
-    if name in {"persistence.xml", "orm.xml"} or (
-        suffix == ".xml" and words & {"mapper", "mappers", "mybatis", "ibatis"}
-    ):
-        yield "java_persistence"
-    if suffix != ".java" or words & {"test", "tests", "spec", "specs"}:
-        return
-    if stem_words & {"application", "bootstrap"} or path.stem.lower() == "main":
-        yield "java_bootstrap"
-    if words & {"controller", "controllers", "servlet", "servlets", "resource", "resources"}:
-        yield "java_request"
-    if words & {"repository", "repositories", "mapper", "mappers", "dao", "entity", "entities"}:
-        yield "java_persistence"
-    if words & {"consumer", "consumers", "listener", "listeners", "job", "jobs", "scheduler"}:
-        yield "java_event_or_job"
-
-
-def candidate_roles(path):
-    name = path.name.lower()
-    words = path_words(path.as_posix())
-    stem_words = path_words(path.stem)
-    manifest = is_manifest(path)
-    if manifest:
-        yield "manifest"
-    if (manifest or name in {
-        "gradle-wrapper.properties", "maven-wrapper.properties", "libs.versions.toml",
-        "gradle.lockfile", "toolchains.xml", ".java-version", ".tool-versions", ".sdkmanrc",
-        ".nvmrc", ".node-version", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
-        ".python-version", "uv.lock", "poetry.lock", ".ruby-version", "gemfile.lock",
-        "composer.lock", "cargo.lock", "rust-toolchain.toml", "global.json", "directory.build.props",
-        "directory.packages.props", "packages.lock.json",
-    } or name.startswith("dockerfile") or name in {"jenkinsfile", ".gitlab-ci.yml"}
-            or (path.parts[:2] == (".github", "workflows") and path.suffix.lower() in {".yaml", ".yml"})):
-        yield "stack_sources"
-    if name in {"index.html", "index.htm", "index.xhtml", "default.html", "default.htm"}:
-        yield "web_entry"
-    if name in DEPLOYMENT_NAMES or name.startswith("dockerfile"):
-        yield "deployment"
-    entry_suffixes = CLIENT_SUFFIXES | {".java", ".kt", ".py", ".rb", ".go", ".rs", ".cs", ".php"}
-    if path.suffix.lower() in entry_suffixes and (
-        stem_words & ENTRY_WORDS or path.stem.lower() in {"main", "app", "application", "program", "server"}
-    ):
-        yield "entry_point"
-    if path.suffix.lower() == ".sql" or words & {"migration", "migrations", "schema", "schemas"}:
-        yield "data"
-    if words & {"test", "tests", "spec", "specs"}:
-        yield "test"
-    yield from java_roles(path, words, stem_words)
 
 
 def survey(root, args, result):
@@ -250,61 +84,45 @@ def survey(root, args, result):
     result["candidates"] = dict(roles)
 
 
-def is_test_path(path):
-    stem = path.stem.lower()
-    directories = {part.lower() for part in path.parts[:-1]}
-    return (bool({"test", "tests", "__tests__", "spec", "specs"} & directories)
-            or stem.endswith((".test", ".spec")) or stem.startswith("test_"))
-
-
-def feature_entry_kind(path):
-    """Find conventional entry files. Registration and behavior still need a source read."""
-    if is_test_path(path):
-        return None
-    suffix = path.suffix.lower()
-    stem = path.stem.lower()
-    stem_words = path_words(path.stem)
-    directories = tuple(part.lower() for part in path.parts[:-1])
-    if suffix in PAGE_SUFFIXES | {".php", ".asp", ".aspx", ".cshtml"}:
-        return "view_template"
-    if suffix in CLIENT_SUFFIXES:
-        if "pages" in directories:
-            after_pages = directories[directories.index("pages") + 1:]
-            if after_pages[:1] == ("api",) and suffix != ".vue":
-                return "web_server_route"
-            return "web_page"
-        if "app" in directories:
-            if stem == "page":
-                return "web_page"
-            if stem == "route":
-                return "web_server_route"
-        if "server" in directories and {"api", "routes"}.intersection(directories):
-            return "web_server_route"
-        if ({"layouts", "layout"}.intersection(directories) or stem in {"app", "layout", "error"}
-                or {"menu", "navigation", "header", "footer", "sidenav", "navbar", "sidebar", "topbar"}.intersection(stem_words)):
-            return "web_shell"
-        if ({"router", "routes", "middleware", "plugins"}.intersection(directories)
-                or stem.startswith(("nuxt.config", "next.config", "vite.config", "router."))
-                or stem_words.intersection({"route", "router", "middleware"})):
-            return "web_registration"
-    roles = set(candidate_roles(path))
-    if "java_request" in roles:
-        return "server_handler"
-    if "java_event_or_job" in roles:
-        return "background_entry"
-    if roles.intersection({"entry_point", "java_bootstrap", "java_web_config"}):
-        return "runtime_registration"
-    return None
+def java_content_role(path, lines):
+    """Read a Java file's own annotations: its name and folder only suggest what it does."""
+    code = "\n".join(uncomment_lines(path, lines))
+    request = REQUEST_ANNOTATION.search(code)
+    background = BACKGROUND_ANNOTATION.search(code)
+    declares_class = re.search(r"^\s*(?:(?:public|abstract|final|static)\s+)*(?:class|enum|record)\s", code, re.M)
+    declares_interface = re.search(r"^\s*(?:(?:public|static)\s+)*interface\s", code, re.M)
+    if declares_interface and not declares_class:
+        declaration = "interface"
+    elif DATA_ANNOTATION.search(code):
+        declaration = "data_class"
+    else:
+        declaration = None
+    return request, background, declaration
 
 
 def feature_inventory(root, args, result):
     rows = []
     paths_listed = 0
+    scan = not getattr(args, "names_only", False)
     for path in source_files(root, args):
         paths_listed += 1
         kind = feature_entry_kind(path)
-        if kind:
-            rows.append({"path": path.as_posix(), "kind": kind})
+        scanned = scan and path.suffix.lower() == ".java" and not is_test_path(path)
+        row = {"path": path.as_posix(), "kind": kind} if kind else None
+        if scanned and (kind is None or kind in {"server_handler", "background_entry"}):
+            lines = read_text(root, path, result["coverage"])
+            request, background, declaration = java_content_role(path, lines) if lines else (None, None, None)
+            signal = request or background
+            if row is None and signal:
+                row = {"path": path.as_posix(), "kind": "server_handler" if request else "background_entry"}
+            if row is not None and signal and row["kind"] == ("server_handler" if request else "background_entry"):
+                row["signal"] = signal.group()
+            if row is not None and declaration and not signal:
+                # The folder or file name suggested a role, but an interface or a persistence/data class
+                # cannot be an entry point by itself.
+                row["declaration"] = declaration
+        if row:
+            rows.append(row)
     result["coverage"]["paths_listed"] = paths_listed
     result["entry_inventory"] = rows
     if args.review is None:
@@ -482,9 +300,20 @@ def anchor_status(lines, expected_line, literal, *, exact=False):
     return {"status": "not_found"}
 
 
+def anchors_from_file(path):
+    """Read [path, line, literal] triples from JSON so shell quoting cannot alter a literal."""
+    items = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(items, list) or not all(isinstance(item, list) and len(item) == 3 for item in items):
+        raise ValueError("Expected a JSON array of [path, line, literal] triples.")
+    return [(str(name), str(line), literal if isinstance(literal, str) else "") for name, line, literal in items]
+
+
 def verify(root, args, result):
     checks = []
-    for name, raw_line, literal in args.at:
+    requested = list(args.at or []) + (anchors_from_file(args.anchors) if args.anchors else [])
+    if not requested:
+        raise ValueError("Give at least one --at PATH LINE LITERAL or an --anchors JSON file.")
+    for name, raw_line, literal in requested:
         try:
             expected_line = int(raw_line)
         except ValueError:
@@ -538,6 +367,9 @@ def main():
     inventory_cmd = commands.add_parser("feature-inventory", help="List conventional entry files and check their review coverage")
     inventory_cmd.add_argument("paths", nargs="+")
     inventory_cmd.add_argument("--review", type=Path, help="JSON review keyed by source-relative entry path")
+    inventory_cmd.add_argument("--names-only", action="store_true",
+                               help="Classify by file and folder name only. By default Java files are also opened "
+                                    "to find handlers and scheduled or message-listening classes by annotation")
     add_source_scope_flags(inventory_cmd)
     search_cmd = commands.add_parser("search", help="Find literal anchors within explicit files or directories")
     search_cmd.add_argument("literal")
@@ -558,6 +390,9 @@ def main():
                            help="Pair Type.CONSTANT uses with static final declarations in the selected files")
     links_cmd.add_argument("--trace-routes", action="store_true",
                            help="Trace selected Nuxt requests through caller bindings and runtime config defaults")
+    links_cmd.add_argument("--status", action="append", choices=["one_candidate", "ambiguous", "unpaired"],
+                           help="List only candidates with this pairing status (repeatable); the rest are counted "
+                                "in coverage.candidates_filtered_out")
     links_cmd.add_argument("--compose", help="Selected source-relative Compose declaration")
     links_cmd.add_argument("--gateway", help="Selected source-relative Nginx declaration")
     links_cmd.add_argument("--environment", help="Label for the explicitly selected deployment declarations")
@@ -574,7 +409,9 @@ def main():
     verify_cmd.add_argument("--ignore-comments", action="store_true")
     verify_cmd.add_argument("--strict", action="store_true",
                             help="Require complete matching lines at all cited positions and exit nonzero on mismatch")
-    verify_cmd.add_argument("--at", nargs=3, action="append", required=True, metavar=("PATH", "LINE", "LITERAL"))
+    verify_cmd.add_argument("--at", nargs=3, action="append", metavar=("PATH", "LINE", "LITERAL"))
+    verify_cmd.add_argument("--anchors", type=Path,
+                            help="JSON array of [path, line, literal] triples; avoids shell quoting problems")
     args = parser.parse_args()
     if not args.root.is_dir():
         parser.error("--root must be an existing directory")
@@ -597,7 +434,7 @@ def main():
     except (OSError, ValueError) as error:
         result["error"] = str(error)
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(dump_json(result))
     if "error" in result or ("entry_review" in result and not result["entry_review"]["complete"]):
         return 1
     return int(args.action == "verify" and args.strict and any(a["status"] != "matched" for a in result["anchors"]))
