@@ -5,6 +5,7 @@ from fnmatch import fnmatchcase
 from html.parser import HTMLParser
 import re
 
+from decorator_routes import registrations
 from evidence_changes import SourceBlocks, capture_claims
 from java_evidence import PAGE_SUFFIXES
 from nuxt_requests import NUXT_CONFIG, fields, literal
@@ -140,6 +141,8 @@ def jsx_actions(name, source, code):
 def source_features(path, kind, lines):
     name, suffix = path.as_posix(), path.suffix.lower()
     body = "\n".join(lines)
+    for line, entry in registrations(path, lines):
+        yield row(name, line, "route", entry)
     if suffix in PAGE_SUFFIXES | {".vue"}:
         parser = TemplateFeatures(name)
         for pattern in (MARKUP_COMMENT, SCRIPT_BLOCK, STYLE):
@@ -181,7 +184,7 @@ def collect_features(root, args):
             continue
         suffix = path.suffix.lower()
         kind = feature_entry_kind(path)
-        if suffix not in PAGE_SUFFIXES | CLIENT_FILES | {".vue", ".java"}:
+        if suffix not in PAGE_SUFFIXES | CLIENT_FILES | {".vue", ".java", ".py", ".go"}:
             continue
         lines = sources.read(path.as_posix())
         if lines is not None:
@@ -321,3 +324,43 @@ def verify_features(features, records, sources, get_note):
     if "unverified_total" in report:
         report["unverified_by_reason"] = dict(Counter(unverified.values()).most_common(10))
     return report
+
+
+PARAMETER = re.compile(r"\$?\{[^}/]*\}|<[^>/]*>|\[[^\]/]*\]|(?<=/):[A-Za-z_]\w*")
+DISCOVERED_KINDS = {"route", "form"}
+CANDIDATE_LIMIT = 50
+
+
+def route_shape(text):
+    """Make `/orders/{id}`, `/orders/:id` and `/orders/<int:pk>` compare equal."""
+    return PARAMETER.sub("{}", text).rstrip("/") or "/"
+
+
+def mentions(shape, shaped_text):
+    """True when the route appears as a whole path: `/api` is not mentioned by `/api/orders`."""
+    end = r"/?(?![\w{}~%/-]|\.\w)"
+    # The root route has no name of its own, so it also needs a clean start: the slash ending `/files/` is not `/`.
+    start = r"(?<![\w/.~%-])" if shape == "/" else ""
+    return re.search(start + re.escape(shape) + end, shaped_text) is not None
+
+
+def undocumented_routes(root, paths, note_text):
+    """Registered routes and forms whose path appears in none of the given notes.
+
+    A candidate list, not a verdict: a route can be documented under another name or deliberately omitted.
+    """
+    class Scope:
+        pass
+
+    scope = Scope()
+    scope.paths, scope.name, scope.exclude = list(paths), [], []
+    result, _ = collect_features(root, scope)
+    shaped = route_shape(note_text)
+    found = []
+    for feature in result["features"]:
+        if feature["kind"] not in DISCOVERED_KINDS:
+            continue
+        target = feature["entry"].split(" ", 1)[-1]
+        if target.startswith("/") and not mentions(route_shape(target), shaped):
+            found.append({"path": feature["path"], "line": feature["line"], "entry": feature["entry"]})
+    return {"total": len(found), "listed": found[:CANDIDATE_LIMIT], "scanned": len(result["features"])}

@@ -12,7 +12,7 @@ from source_lex import uncomment_lines
 from unused_java import private_method_hints
 from java_evidence import CLIENT_SUFFIXES, SOURCE_SUFFIXES, hints
 from path_roles import candidate_roles, feature_entry_kind, is_test_path
-from source_scope import source_files, source_path
+from source_scope import MissingSourceError, source_files, source_path
 from jsonout import dump_json
 
 
@@ -152,6 +152,26 @@ def feature_inventory(root, args, result):
                               "counts": counts, "complete": not (missing or invalid or extra)}
 
 
+HANGUL = re.compile("[가-힣]")
+
+
+def decode_source(data):
+    """Decode a source file as UTF-8, or as CP949 (a superset of EUC-KR) when that is the only fit.
+
+    CP949 is accepted only when the result contains Hangul, so a Western legacy file is skipped instead of
+    being read as Korean noise. Returns ``(text, None)``, ``(text, "cp949")`` or ``(None, None)``.
+    """
+    try:
+        return data.decode("utf-8-sig"), None
+    except UnicodeDecodeError:
+        pass
+    try:
+        text = data.decode("cp949")
+    except UnicodeDecodeError:
+        return None, None
+    return (text, "cp949") if HANGUL.search(text) else (None, None)
+
+
 def read_text(root, relative, coverage):
     name = relative.as_posix()
     path = source_path(root, name)
@@ -167,11 +187,13 @@ def read_text(root, relative, coverage):
     if len(data) > MAX_TEXT_BYTES or b"\0" in data:
         coverage["skipped"][name] = "file exceeds the byte limit or contains NUL bytes"
         return None
-    try:
-        return data.decode("utf-8-sig").splitlines()
-    except UnicodeDecodeError:
-        coverage["skipped"][name] = "file is not UTF-8"
+    text, encoding = decode_source(data)
+    if text is None:
+        coverage["skipped"][name] = "file is not UTF-8 or Korean CP949"
         return None
+    if encoding:
+        coverage.setdefault("encodings", {})[name] = encoding
+    return text.splitlines()
 
 
 def evidence(relative, number, line):
@@ -334,7 +356,7 @@ def verify(root, args, result):
                 if lines is not None and args.ignore_comments:
                     lines = uncomment_lines(path, lines)
                 files[path] = (lines, "unreadable")
-            except FileNotFoundError:
+            except (FileNotFoundError, MissingSourceError):
                 coverage["skipped"][path.as_posix()] = "file not found"
                 files[path] = (None, "missing_file")
             except (OSError, ValueError) as error:
@@ -350,6 +372,8 @@ def verify(root, args, result):
 def add_source_scope_flags(command):
     command.add_argument("--name", action="append", default=[], help="Filename glob (repeatable)")
     command.add_argument("--exclude", action="append", default=[], help="Source-relative path to omit (repeatable)")
+    command.add_argument("--no-gitignore", action="store_true",
+                         help="Also walk plain directories the root .gitignore lists (e.g. output/)")
 
 
 def add_scope_flags(command):

@@ -46,6 +46,19 @@ class ManifestTests(unittest.TestCase):
         version = load(CLAUDE_MANIFEST)["version"]
         self.assertRegex((REPO / "CHANGELOG.md").read_text(encoding="utf-8"), rf"(?m)^## {re.escape(version)}\b")
 
+    def test_core_skill_stays_short_and_keeps_its_stop_points(self):
+        text = (SKILLS / "code-handover/SKILL.md").read_text(encoding="utf-8")
+        self.assertLess(len(text.encode("utf-8")), 6000)
+        self.assertIn("인수인계", frontmatter(SKILLS / "code-handover/SKILL.md")["description"])
+        self.assertIn("Ask once and end the turn", text)
+        self.assertIn("handover.py validate", text.replace("`handover.py validate`", "handover.py validate"))
+
+    def test_action_runs_the_packaged_checker(self):
+        action = (REPO / "action.yml").read_text(encoding="utf-8")
+        tool = re.search(r"github\.action_path \}\}/(\S+handover\.py)", action)
+        self.assertTrue(tool and (REPO / tool[1]).is_file())
+        self.assertIn("--strict", action)
+
     def test_marketplaces_point_at_the_plugin_directory(self):
         name = load(CLAUDE_MANIFEST)["name"]
         claude = load(REPO / ".claude-plugin/marketplace.json")

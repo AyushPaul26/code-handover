@@ -52,6 +52,13 @@ class SessionStartTests(unittest.TestCase):
             write_index(root, f"docs/{project_group}/different-project_20261128171235/index.md")
             self.assertIn(newer, self.run_hook(root))
 
+    def test_an_unexpected_file_system_error_never_disturbs_the_session(self):
+        with TemporaryDirectory() as folder:
+            broken = str(Path(folder).resolve() / "shop") + chr(0)
+            done = subprocess.run([NODE, str(HOOK)], cwd=folder, input=json.dumps({"cwd": broken}).encode("utf-8"),
+                                  capture_output=True, timeout=10)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+
     def test_session_folder_from_the_client_event_wins_over_the_process_folder(self):
         with TemporaryDirectory() as folder:
             project = Path(folder) / "shop"

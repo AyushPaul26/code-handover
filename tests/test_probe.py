@@ -5,7 +5,10 @@ from tempfile import TemporaryDirectory
 import json
 import unittest
 
-from support import PROBE, make_files, run_cli, run_survey
+from types import SimpleNamespace
+
+from support import PROBE, WorkspaceTestCase, make_files, run_cli, run_survey
+from source_scope import source_files
 
 from probe import anchor_status, source_path
 from source_lex import uncomment_lines
@@ -293,6 +296,26 @@ class UnusedJavaTests(unittest.TestCase):
                     throws IllegalStateException { return null; }
         }""")
         self.assertEqual([hint["symbol"] for hint in hints], ["collect"])
+
+
+class GitignoredDirectoryTests(WorkspaceTestCase):
+    def files(self, **flags):
+        args = SimpleNamespace(paths=["."], name=[], exclude=[], **flags)
+        return sorted(path.as_posix() for path in source_files(self.root, args))
+
+    def test_plain_directory_entries_are_skipped_but_sources_never_are(self):
+        make_files(self.root, ["app/Main.java", "output/big/generated.json", "docs/out/x.md",
+                               "pkg/cache/y.txt", "src/main.py", "tmp1/z.txt"])
+        (self.root / ".gitignore").write_text(
+            "# comment\noutput/\n/docs/out/\nsrc/\n*.log\ntmp?/\n!keep/\n", encoding="utf-8")
+        self.assertEqual(self.files(), [".gitignore", "app/Main.java", "pkg/cache/y.txt", "src/main.py", "tmp1/z.txt"])
+
+    def test_the_whole_tree_is_walked_on_request_and_an_explicit_scope_is_honored(self):
+        make_files(self.root, ["output/a.json", "app/b.py"])
+        (self.root / ".gitignore").write_text("output/\n", encoding="utf-8")
+        self.assertIn("output/a.json", self.files(no_gitignore=True))
+        args = SimpleNamespace(paths=["output"], name=[], exclude=[])
+        self.assertEqual([p.as_posix() for p in source_files(self.root, args)], ["output/a.json"])
 
 
 if __name__ == "__main__":

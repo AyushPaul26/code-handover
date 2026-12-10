@@ -18,7 +18,13 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def sidecar_file(path):
+    """Evidence fingerprints live beside the note so they travel with the document folder."""
+    return path.parent / ".code-handover" / f"{path.name}.json"
+
+
 def state_file(path):
+    """Per-user state written by 0.2.0. It is still read, never written."""
     location = os.environ.get("CODE_HANDOVER_STATE_DIR")
     if location:
         root = Path(location)
@@ -31,11 +37,19 @@ def state_file(path):
 
 
 def recovery_records(path):
-    try:
-        data = state_file(path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    return json.loads(data)
+    for candidate in (sidecar_file(path), state_file(path)):
+        try:
+            data = candidate.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        try:
+            records = json.loads(data)
+        except ValueError as error:  # for example a merge conflict left in a committed record
+            raise ValueError(f"Unreadable evidence record {candidate}: {error}") from None
+        if not isinstance(records, dict):
+            raise ValueError(f"Unreadable evidence record {candidate}: expected a JSON object")
+        return records
+    return {}
 
 
 def snapshot(path):
@@ -61,7 +75,7 @@ def snapshot(path):
 
 
 def save_record(path, records):
-    target = state_file(path)
+    target = sidecar_file(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as cleanup:
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:

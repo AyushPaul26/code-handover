@@ -4,8 +4,13 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import contextlib
+import io
 import json
+import os
 import shutil
+import subprocess
+import sys
 import unittest
 
 from support import WRITER, WorkspaceTestCase, run_cli
@@ -225,7 +230,7 @@ class SaveTests(WorkspaceTestCase):
         self.assertEqual(self.write()["written"], ["index.md"])
         self.assertEqual(file.read_bytes(), body)
         self.assertEqual(snapshot(file)[0]["state"], "generated")
-        self.assertEqual(list(self.out.iterdir()), [file])
+        self.assertEqual([item for item in self.out.iterdir() if item.name != ".code-handover"], [file])
 
     def test_reverting_to_an_old_body_is_detected_as_a_manual_edit(self):
         self.write()
@@ -343,6 +348,47 @@ class ClaimChangeTests(WorkspaceTestCase):
         result = check(self.out, self.out, ["flows/change.md"])
         self.assertEqual(result["note_issues"], {"flows/change.md": "different_source_root"})
         self.assertFalse(result["coverage"]["files_read"])
+
+    def test_evidence_travels_with_the_repository(self):
+        sidecar = self.out / "flows/.code-handover/change.md.json"
+        self.assertTrue(sidecar.is_file())
+        self.assertNotIn(str(self.root), sidecar.read_text(encoding="utf-8"))
+        moved = self.root.parent / (self.root.name + "-clone")
+        self.addCleanup(shutil.rmtree, moved, ignore_errors=True)
+        shutil.copytree(self.root, moved, ignore=shutil.ignore_patterns("state"))
+        with patch.dict("os.environ", {"CODE_HANDOVER_STATE_DIR": str(moved / "elsewhere")}):
+            clean = check(moved / "docs", moved, ["flows/change.md"])
+            self.assertEqual((clean["review"], clean["note_issues"], clean["unchanged_claims"]), ([], {}, 2))
+            (moved / "Handle.java").write_text(self.body.replace("allowed", "!allowed"))
+            change, = check(moved / "docs", moved, ["flows/change.md"])["review"]
+            self.assertEqual(change["claim"], "saves")
+
+    def test_strict_check_fails_only_for_stale_claims_and_annotates_them(self):
+        args = ["--output", str(self.out), "check", "--root", str(self.root), "--strict", "--format", "github",
+                "flows/change.md"]
+        done = subprocess.run([sys.executable, "-B", str(WRITER), *args], capture_output=True,
+                              env={**os.environ, "CODE_HANDOVER_STATE_DIR": str(self.root / "state")})
+        self.assertEqual(done.returncode, 0)
+        self.file.write_text(self.body.replace("allowed", "!allowed"))
+        done = subprocess.run([sys.executable, "-B", str(WRITER), *args], capture_output=True,
+                              env={**os.environ, "CODE_HANDOVER_STATE_DIR": str(self.root / "state")})
+        self.assertEqual(done.returncode, 1)
+        first = done.stdout.decode("utf-8").splitlines()[0]
+        self.assertTrue(first.startswith("::warning file="))
+        self.assertIn("Stale handover claim 'saves'", first)
+
+    def test_per_user_state_from_0_2_0_is_still_read(self):
+        from note_state import sidecar_file, state_file
+        note = self.out / "flows/change.md"
+        legacy = state_file(note)
+        legacy.parent.mkdir(parents=True)
+        shutil.move(sidecar_file(note), legacy)
+        record = json.loads(legacy.read_text(encoding="utf-8"))
+        for entry in record.values():
+            entry.pop("source_rel", None)
+            entry["source"] = str(self.root)
+        legacy.write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(check(self.out, self.root, ["flows/change.md"])["unchanged_claims"], 2)
 
     def test_cross_file_policy_change_with_unchanged_caller(self):
         rule = self.root / "Limits.java"
@@ -635,6 +681,128 @@ public class ItemController {
                          {"/saved", "/catalog", "GET /items", "GET /catalog/items"})
         self.assertIn(("form", "POST /catalog"), pairs)
         self.assertEqual({row["binding"] for row in actual if row["kind"] == "action"}, {"openCatalog()", "checkForm()"})
+
+
+class WorkflowCommandTests(unittest.TestCase):
+    def test_pull_request_controlled_text_cannot_inject_commands(self):
+        result = {"review": [{"note": "n,ote::x.md", "claim": "50%\n::error::pwned",
+                              "evidence": [{"path": "a:b.py", "line": 3, "status": "changed"}]}],
+                  "undocumented_routes": {"listed": [{"path": "w,e::ird.py", "line": 4, "entry": "GET /x\r\n::error::y"}]},
+                  "note_issues": {"b,a::d.md": "invalid_record"}, "unchanged_claims": 0,
+                  "record_errors": {"b,a::d.md": "bad\n::error::z"}}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            handover.annotations(result, Path("docs"), Path("."))
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(line.startswith(("::warning file=", "::notice file=")) for line in lines))
+        # Data after the closing `::` stays on one line, so `::error::` inside it is not a command.
+        issue, warning, notice = (line.split("::")[1] for line in lines)
+        self.assertEqual((issue.count(","), issue.count(":")), (0, 0))
+        self.assertIn("bad%0A::error::z", lines[0])
+        self.assertEqual((warning.count(","), warning.count(":")), (0, 0))
+        self.assertEqual(notice.count(","), 1)
+        self.assertEqual(notice.count(":"), 0)
+        self.assertIn("50%25%0A::error::pwned", lines[1])
+        self.assertNotIn("n,ote", lines[1])
+
+
+class SaveSafetyTests(WorkspaceTestCase):
+    """Characterization of what `save` does when the folder changes under it. Pins behavior before refactoring."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.root / "docs"
+        (self.root / "Rule.java").write_text("limit = 3;\n", encoding="utf-8")
+        self.docs = {"index.md": {"body": "[A](a.md)\n[B](b.md)"},
+                     "a.md": {"body": "one"}, "b.md": {"body": "two"}}
+
+    def write(self, *replace):
+        return save(self.out, self.root, {"documents": self.docs}, replace)
+
+    def claims(self, text="limit = 3;"):
+        return {"limit": [{"path": "Rule.java", "line": 1, "text": text}]}
+
+    def test_a_body_that_carries_a_state_marker_is_refused(self):
+        self.docs["a.md"]["body"] = f"<!-- code-handover generated sha256:{'0' * 64} -->\ntext"
+        with self.assertRaisesRegex(ValueError, "Pass only the Markdown body for a.md"):
+            self.write()
+        self.assertFalse(self.out.exists())
+
+    def test_a_tracked_note_from_another_source_root_needs_explicit_replacement(self):
+        self.docs["a.md"]["claims"] = self.claims()
+        self.write()
+        elsewhere = self.root / "other"
+        elsewhere.mkdir()
+        (elsewhere / "Rule.java").write_text("limit = 3;\n", encoding="utf-8")
+        with self.assertRaises(SaveError) as ctx:
+            save(self.out, elsewhere, {"documents": self.docs}, ())
+        self.assertEqual(ctx.exception.report["conflicts"]["a.md"]["reason"], "different_source_root")
+        self.assertEqual(ctx.exception.report["written"], [])
+
+    def test_an_unchanged_tracked_note_keeps_its_baseline_without_new_claims(self):
+        self.docs["a.md"]["claims"] = self.claims()
+        self.write()
+        del self.docs["a.md"]["claims"]
+        self.assertEqual(self.write()["written"], [])
+        (self.root / "Rule.java").write_text("limit = 9;\n", encoding="utf-8")
+        change, = check(self.out, self.root, ["a.md"])["review"]
+        self.assertEqual(change["claim"], "limit")
+
+    def test_a_file_created_while_preparing_stops_the_save_before_any_write(self):
+        real = handover.verified_links
+
+        def intrude(*args, **kwargs):
+            self.out.mkdir(exist_ok=True)
+            (self.out / "b.md").write_bytes(b"someone else")
+            return real(*args, **kwargs)
+
+        with patch.object(handover, "verified_links", intrude), self.assertRaises(SaveError) as ctx:
+            self.write()
+        self.assertIn("Changed during preparation", ctx.exception.report["error"])
+        self.assertEqual(ctx.exception.report["written"], [])
+        self.assertEqual((self.out / "b.md").read_bytes(), b"someone else")
+        self.assertFalse((self.out / "index.md").exists())
+
+    def test_a_change_between_two_publications_stops_at_the_index_after_the_notes_are_written(self):
+        real = handover.save_record
+        calls = []
+
+        def intrude(path, records):
+            calls.append(path.name)
+            if len(calls) == 1:
+                (self.out / "index.md").write_bytes(b"someone else")
+            return real(path, records)
+
+        self.out.mkdir()
+        with patch.object(handover, "save_record", intrude), self.assertRaises(SaveError) as ctx:
+            self.write()
+        report = ctx.exception.report
+        self.assertIn("Changed before publication: index.md", report["error"])
+        self.assertEqual(report["written"], ["a.md", "b.md"])
+        self.assertEqual(report["pending"], ["index.md"])
+        self.assertEqual((self.out / "index.md").read_bytes(), b"someone else")
+
+    def test_a_rewrite_racing_the_replace_leaves_the_users_version_and_restores_state(self):
+        self.write()
+        self.docs["a.md"].update(body="newer", previous=snapshot(self.out / "a.md")[0]["revision"])
+        target = self.out / "a.md"
+        real = handover.save_record
+        done = []
+
+        def intrude(path, records):
+            if path == target and not done:
+                done.append(1)
+                real(path, records)
+                target.write_bytes(b"user typed this")
+                return None
+            return real(path, records)
+
+        with patch.object(handover, "save_record", intrude), self.assertRaises(SaveError) as ctx:
+            self.write()
+        self.assertIn("Changed before publication: a.md", ctx.exception.report["error"])
+        self.assertEqual(target.read_bytes(), b"user typed this")
+        self.assertEqual(snapshot(target)[0]["state"], "edited")
 
 
 if __name__ == "__main__":

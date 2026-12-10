@@ -69,4 +69,10 @@ function announce(cwd) {
   }
 }
 
-sessionFolder(announce);
+sessionFolder((cwd) => {
+  try {
+    announce(cwd);
+  } catch (error) {
+    // The hook only offers a hint; an unreadable docs folder must never disturb the session.
+  }
+});

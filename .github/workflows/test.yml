@@ -27,3 +27,46 @@ jobs:
           node-version: "20"
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Line coverage of the plugin scripts
+        if: matrix.python == '3.13' && matrix.os == 'ubuntu-24.04'
+        run: python tests/coverage_report.py --min 90
+
+  action:
+    name: Drift action on a tracked handover
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build a tracked handover for the synthetic service
+        run: echo "RUN=$(python benchmarks/build_web_orders_handover.py "$RUNNER_TEMP/demo")" >> "$GITHUB_ENV"
+      - name: Score it and run the mutation test
+        run: |
+          python benchmarks/score_handover_docs.py --docs "$RUN" --root "$RUNNER_TEMP/demo/src"
+          python benchmarks/drift_mutation.py --docs "$RUN" --root "$RUNNER_TEMP/demo/src" > /dev/null
+      - name: The action passes while the cited source is unchanged
+        uses: ./
+        with:
+          docs: ${{ env.RUN }}
+          root: ${{ runner.temp }}/demo/src
+      - name: The action fails when pointed at a folder that does not exist
+        id: typo
+        uses: ./
+        continue-on-error: true
+        with:
+          docs: ${{ env.RUN }}-typo
+          root: ${{ runner.temp }}/demo/src
+      - name: Require that failure
+        run: test "${{ steps.typo.outcome }}" = "failure"
+      - name: Change a cited line
+        run: sed -i 's/if (service.cancel(id))/if (!service.cancel(id))/' "$RUNNER_TEMP/demo/src/mvc/OrderController.java"
+      - name: The action fails on the stale claim
+        id: stale
+        uses: ./
+        continue-on-error: true
+        with:
+          docs: ${{ env.RUN }}
+          root: ${{ runner.temp }}/demo/src
+      - name: Require that failure
+        run: test "${{ steps.stale.outcome }}" = "failure"

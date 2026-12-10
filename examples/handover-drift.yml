@@ -1,0 +1,16 @@
+# Copy to .github/workflows/handover-drift.yml in the repository that holds the handover documents.
+name: handover drift
+on:
+  pull_request:
+    paths: ["src/**", "docs/**"]
+permissions:
+  contents: read
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dakcoh/code-handover@main
+        with:
+          docs: docs/shop_code-handover/shop_20261210090000
+          root: .

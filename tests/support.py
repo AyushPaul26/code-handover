@@ -20,8 +20,9 @@ WRITER = SCRIPTS / "handover.py"
 HOOK = PLUGIN / "hooks/session-start.cjs"
 BENCHMARKS = REPO / "benchmarks"
 
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+for entry in (SCRIPTS, BENCHMARKS):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
 from probe import survey  # noqa: E402
 from web_links import collect_links  # noqa: E402

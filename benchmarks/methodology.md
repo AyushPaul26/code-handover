@@ -25,6 +25,24 @@ Java 웹 비교에는 주문 취소처럼 요청·상태 변경·외부 연결�
 
 `python benchmarks/score_web_orders.py`는 `benchmarks/web-orders`의 합성 주문 취소 소스에 `probe.py web-links`를 실행해 필수 연결 8개(React 버튼→Node 중계→Spring 처리기, JSP 폼, 두 구현 후보의 모호함, MyBatis 매퍼와 XML 문장, 소비자 포함·미포함 범위의 마지막 확인 지점)와 하면 안 되는 결론 4개(브라우저와 Java의 직접 연결, GET과 POST 혼동, 보관용 매퍼 연결, 단일 구현 단정)를 판정한다. 결과는 결정적이며 `tests/test_benchmark.py`가 매번 확인한다. 이 측정은 도구가 올바른 후보를 내는지만 본다. 인수인계 세션이 그 후보를 올바르게 쓰는지는 위의 새 세션 비교로만 확인할 수 있다.
 
+## 실행 결과를 모델 없이 채점할 때
+
+`python benchmarks/score_handover_docs.py --docs <결과 폴더> --root <소스> --key benchmarks/answer-keys/web-orders.json`는 새 세션이 만든 폴더를 채점한다. 문서 검증, 인용한 `경로:줄`의 존재, 정답표의 필수 사실(`required`)과 금지 결론(`forbidden`)을 확인하고 하나라도 어긋나면 종료 코드 1을 낸다. 정답표는 실행 전에 작성하며 작성 세션에는 주지 않는다. 같은 정답표로 스킬 실행과 기준 실행을 채점하면 정확도를 같은 눈금으로 비교할 수 있다. 정답표 형식은 `answer-keys/web-orders.json`을 따른다.
+
+`python benchmarks/drift_mutation.py --docs <소스 안의 결과 폴더> --root <소스>`는 소스 사본에서 인용 구간의 첫 줄과 끝 줄을 하나씩 고쳐 `check`가 그 구간을 인용한 설명만 찾는지, 구간 밖 추가는 조용한지, 위쪽 줄 삽입이 `moved`로 보고되는지 확인한다. `tests/test_docs_benchmark.py`가 합성 주문 취소 소스로 두 도구를 매번 실행한다.
+
+## 스킬 유/무를 나란히 비교하는 절차
+
+1. 합성 소스를 두 곳에 따로 복사한다: `benchmarks/web-orders`를 `A/src`와 `B/src`로. 각 폴더에서 새 세션을 연다.
+2. 두 세션에 같은 모델, 같은 추론 수준, 정답표의 `task` 문장을 그대로 준다. 저장 위치는 각각 `A/src/docs`, `B/src/docs`로 지정한다. A에서만 `$code-handover`(또는 `/code-handover`)를 쓰고 B는 스킬을 설치하지 않은 세션에서 연다. 범위를 묻는 질문에는 두 세션에 같은 답("주문 취소 흐름 하나, 깊이 3")을 한다.
+3. 두 결과 폴더를 비교한다.
+
+```sh
+python benchmarks/ab_compare.py --root A/src --with A/src/docs/... --without B/src/docs/...
+```
+
+필수 사실, 금지 결론, 인용의 존재, 문서 검증, 추적된 근거 수가 한 표로 나온다. 같은 조건을 3회 이상 반복해 편차를 함께 적는다. 한 번의 결과는 일화다. 정답표는 실행 전에 작성하고 어느 세션에도 보여 주지 않는다. 더 큰 소스에서 비교하려면 같은 형식의 정답표를 새로 만든다.
+
 ## 문서 품질과 변경 감지를 함께 확인할 때
 
 화면 인수인계 시험은 새 세션에 대상 화면과 저장 위치만 전달한다. 채점자는 실행 전에 사용 가능한 입력값, 권한 경계, 실패 때 보이는 화면, 조회 기간이나 저장 결과, 배포 환경에서 확인할 항목을 실제 코드로 대조해 둔다. 작성 세션에는 정답표나 이전 문서를 제공하지 않는다.

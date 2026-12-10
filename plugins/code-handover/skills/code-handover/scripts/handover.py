@@ -6,14 +6,14 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
+from typing import NamedTuple, Optional
 
 from probe import add_source_scope_flags
 from document_render import render_document
-from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note
-from feature_coverage import collect_features, verify_features
+from evidence_changes import PREFIX, SourceBlocks, capture_claims, check_note, record_root
+from feature_coverage import collect_features, undocumented_routes, verify_features
 from jsonout import dump_json
 from markdown_links import NOTE, file_links, note_path, validate_delivery, verified_links
 from note_state import MARKER, digest, recovery_records, save_record, snapshot
@@ -57,63 +57,67 @@ def publish_new(staged, target):
         os.link(staged, target)
 
 
-def save_locked(output, source, docs, replace):
-    originals, bodies, payloads, conflicts = {}, {}, {}, {}
-    sources = SourceBlocks(source)
-    old_index = ""
-    for name, doc in docs.items():
-        path = note_path(output, name)
-        state, old_body, prior = snapshot(path)
-        originals[path] = state
-        if name == "index.md":
-            old_index = old_body
-        if "template" in doc:
-            kind_path = name.removeprefix("details/")
-            if name == "index.md":
-                expected = "index"
-            elif kind_path == "architecture.md":
-                expected = "architecture"
-            else:
-                expected = "flow" if kind_path.startswith("flows/") else "component"
-            if doc["template"] != expected:
-                raise ValueError(f"Use the {expected} template for {name}")
-        body = render_document(doc, old_body if state["state"] == "generated" else None).replace("\r\n", "\n")
-        if "template" in doc and name != "index.md":
-            index = output / "index.md"
-            if index not in file_links(body, path, output, source, portable=True):
-                back = os.path.relpath(index, path.parent).replace(os.sep, "/")
-                body = body.rstrip() + f"\n\n[인수인계 첫 장으로]({back})\n"
-        if MARKER.match(body) or body.startswith(PREFIX):
-            raise ValueError(f"Pass only the Markdown body for {name}")
-        if state["state"] == "generated" and prior is not None:
-            if Path(prior["source"]) != source and name not in replace:
-                conflicts[name] = dict(state, reason="different_source_root")
-                continue
-        if "claims" in doc:
-            evidence = capture_claims(doc["claims"], sources)
-        elif prior is not None and state["state"] == "generated":
-            if body != old_body or Path(prior["source"]) != source:
-                raise ValueError(f"Supply reviewed claims when updating tracked note: {name}")
-            evidence = prior
-        else:
-            evidence = None
-        bodies[path] = body
-        same_document = state["state"] == "generated" and not state.get("legacy") and body == old_body
-        if same_document and evidence == prior:
-            continue
-        if state["revision"] != doc.get("previous") or (
-                state["state"] in {"manual", "edited"} and name not in replace):
-            conflicts[name] = state
-            continue
-        data = body.encode()
-        records = {}
-        if state["state"] == "generated" and not state.get("legacy"):
-            records[digest(old_body.encode())] = prior
-        records[digest(data)] = evidence
-        payloads[path] = (None if same_document else data, records)
-    if conflicts:
-        raise SaveError(conflicts=conflicts, written=[])
+def expected_template(name):
+    kind_path = name.removeprefix("details/")
+    if name == "index.md":
+        return "index"
+    if kind_path == "architecture.md":
+        return "architecture"
+    return "flow" if kind_path.startswith("flows/") else "component"
 
+
+class NotePlan(NamedTuple):
+    """What saving one planned note means. ``conflict`` blocks the whole save; ``payload`` is (bytes or None, records)."""
+
+    path: Path
+    state: dict
+    old_body: str
+    body: Optional[str]
+    conflict: Optional[dict]
+    payload: Optional[tuple]
+
+
+def plan_note(output, source, name, doc, replace, sources):
+    path = note_path(output, name)
+    state, old_body, prior = snapshot(path)
+    if "template" in doc:
+        expected = expected_template(name)
+        if doc["template"] != expected:
+            raise ValueError(f"Use the {expected} template for {name}")
+    body = render_document(doc, old_body if state["state"] == "generated" else None).replace("\r\n", "\n")
+    if "template" in doc and name != "index.md":
+        index = output / "index.md"
+        if index not in file_links(body, path, output, source, portable=True):
+            back = os.path.relpath(index, path.parent).replace(os.sep, "/")
+            body = body.rstrip() + f"\n\n[인수인계 첫 장으로]({back})\n"
+    if MARKER.match(body) or body.startswith(PREFIX):
+        raise ValueError(f"Pass only the Markdown body for {name}")
+    if state["state"] == "generated" and prior is not None:
+        if record_root(prior, path) != source and name not in replace:
+            return NotePlan(path, state, old_body, None, dict(state, reason="different_source_root"), None)
+    if "claims" in doc:
+        evidence = capture_claims(doc["claims"], sources, path)
+    elif prior is not None and state["state"] == "generated":
+        if body != old_body or record_root(prior, path) != source:
+            raise ValueError(f"Supply reviewed claims when updating tracked note: {name}")
+        evidence = prior
+    else:
+        evidence = None
+    same_document =state["state"] == "generated" and not state.get("legacy") and body == old_body
+    if same_document and evidence == prior:
+        return NotePlan(path, state, old_body, body, None, None)
+    if state["revision"] != doc.get("previous") or (
+            state["state"] in {"manual", "edited"} and name not in replace):
+        return NotePlan(path, state, old_body, body, state, None)
+    data = body.encode()
+    records = {}
+    if state["state"] == "generated" and not state.get("legacy"):
+        records[digest(old_body.encode())] = prior
+    records[digest(data)] = evidence
+    return NotePlan(path, state, old_body, body, None, (None if same_document else data, records))
+
+
+def require_index_links(output, source, bodies, old_index):
     index = output / "index.md"
     headings = {}
     links = {path: verified_links(body, path, output, bodies, headings) for path, body in bodies.items()}
@@ -123,50 +127,75 @@ def save_locked(output, source, docs, replace):
     if missing:
         raise ValueError("Merged index must retain note links: " + ", ".join(map(str, sorted(missing))))
 
+
+def publish_notes(output, originals, payloads, ordered, written):
+    with ExitStack() as cleanup:
+        staged = {}
+        for target in ordered:
+            data, _ = payloads[target]
+            if data is None:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".handover-", delete=False) as temp:
+                staged[target] = Path(temp.name)
+                cleanup.callback(staged[target].unlink, missing_ok=True)
+                temp.write(data)
+        for target in originals:
+            note_path(output, target.relative_to(output).as_posix())
+            if snapshot(target)[0] != originals[target]:
+                raise ValueError(f"Changed during preparation: {target}")
+        for target in ordered:
+            name = target.relative_to(output).as_posix()
+            note_path(output, name)
+            if snapshot(target)[0] != originals[target]:
+                raise ValueError(f"Changed before publication: {name}")
+            data, records = payloads[target]
+            # Keep the previous revision recognizable if Markdown publishing is interrupted.
+            previous = recovery_records(target)
+            save_record(target, records)
+            try:
+                if target not in staged:
+                    continue
+                if originals[target]["state"] == "missing":
+                    # Publish exclusively so a newly created manual file wins the race.
+                    publish_new(staged[target], target)
+                else:
+                    if digest(target.read_bytes()) != originals[target]["revision"]:
+                        raise OSError(f"Changed before publication: {name}")
+                    os.replace(staged[target], target)
+            except OSError:
+                save_record(target, previous)
+                raise
+            written.append(name)
+            if len(records) > 1:
+                checksum = digest(data)
+                save_record(target, {checksum: records[checksum]})
+
+
+def save_locked(output, source, docs, replace):
+    originals, bodies, payloads, conflicts = {}, {}, {}, {}
+    sources = SourceBlocks(source)
+    old_index = ""
+    for name, doc in docs.items():
+        plan = plan_note(output, source, name, doc, replace, sources)
+        originals[plan.path] = plan.state
+        if name == "index.md":
+            old_index = plan.old_body
+        if plan.body is not None:
+            bodies[plan.path] = plan.body
+        if plan.conflict is not None:
+            conflicts[name] = plan.conflict
+        elif plan.payload is not None:
+            payloads[plan.path] = plan.payload
+    if conflicts:
+        raise SaveError(conflicts=conflicts, written=[])
+    require_index_links(output, source, bodies, old_index)
+
+    index = output / "index.md"
     ordered = sorted(payloads, key=lambda path: (path == index, path))
     written = []
     try:
-        with ExitStack() as cleanup:
-            staged = {}
-            for target in ordered:
-                data, _ = payloads[target]
-                if data is None:
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".handover-", delete=False) as temp:
-                    staged[target] = Path(temp.name)
-                    cleanup.callback(staged[target].unlink, missing_ok=True)
-                    temp.write(data)
-            for target in originals:
-                note_path(output, target.relative_to(output).as_posix())
-                if snapshot(target)[0] != originals[target]:
-                    raise ValueError(f"Changed during preparation: {target}")
-            for target in ordered:
-                name = target.relative_to(output).as_posix()
-                note_path(output, name)
-                if snapshot(target)[0] != originals[target]:
-                    raise ValueError(f"Changed before publication: {name}")
-                data, records = payloads[target]
-                # Keep the previous revision recognizable if Markdown publishing is interrupted.
-                previous = recovery_records(target)
-                save_record(target, records)
-                try:
-                    if target not in staged:
-                        continue
-                    if originals[target]["state"] == "missing":
-                        # Publish exclusively so a newly created manual file wins the race.
-                        publish_new(staged[target], target)
-                    else:
-                        if digest(target.read_bytes()) != originals[target]["revision"]:
-                            raise OSError(f"Changed before publication: {name}")
-                        os.replace(staged[target], target)
-                except OSError:
-                    save_record(target, previous)
-                    raise
-                written.append(name)
-                if len(records) > 1:
-                    checksum = digest(data)
-                    save_record(target, {checksum: records[checksum]})
+        publish_notes(output, originals, payloads, ordered, written)
     except (ValueError, OSError) as error:
         raise SaveError(error=str(error), written=written, pending=[
             path.relative_to(output).as_posix() for path in ordered if path.relative_to(output).as_posix() not in written
@@ -175,17 +204,28 @@ def save_locked(output, source, docs, replace):
             "coverage": sources.coverage}
 
 
-def check(output, source, notes):
+def check(output, source, notes, discover=None):
     sources = SourceBlocks(source)
     result = {"review": [], "note_issues": {}, "unchanged_claims": 0, "coverage": sources.coverage}
     selected = list(dict.fromkeys(notes or ["index.md"]))
     for name in selected:
         path = note_path(output, name)
-        state, body, record = snapshot(path)
-        if state["state"] != "generated":
-            result["note_issues"][name] = state["state"]
+        try:
+            state, body, record = snapshot(path)
+            if state["state"] == "edited":
+                # Fingerprints describe the source, not the note's wording, so a hand-edited note keeps its checks.
+                kept = [item for item in recovery_records(path).values() if item]
+                record = kept[0] if len(kept) == 1 else None
+            if state["state"] in {"generated", "edited"}:
+                check_note(name, record, sources, result, path)
+        except ValueError as error:
+            result["note_issues"][name] = "invalid_record"
+            result.setdefault("record_errors", {})[name] = str(error)
             continue
-        check_note(name, record, sources, result)
+        if state["state"] != "generated" and result["note_issues"].get(name) != "different_source_root":
+            result["note_issues"][name] = state["state"]
+        if state["state"] == "missing":
+            continue
         if name == "index.md" and not notes and result["note_issues"].get(name) != "different_source_root":
             for link in sorted(file_links(body, path, output, source)):
                 if link.is_relative_to(output):
@@ -193,7 +233,66 @@ def check(output, source, notes):
                     if NOTE.fullmatch(child) and child not in selected:
                         selected.append(child)
     result["notes_checked"] = selected
+    if discover:
+        texts = []
+        for name in selected:
+            try:
+                texts.append(note_path(output, name).read_text(encoding="utf-8-sig"))
+            except OSError:
+                pass
+        result["undocumented_routes"] = undocumented_routes(source, discover, chr(10).join(texts))
     return result
+
+
+BLOCKING_ISSUES = {"missing", "different_source_root", "invalid_record"}
+
+
+def strict_failures(result):
+    """Why `check --strict` fails: stale claims, or a check that could not look at what it was pointed at."""
+    reasons = [f"{name}: {issue}" for name, issue in result["note_issues"].items() if issue in BLOCKING_ISSUES]
+    if result["review"]:
+        reasons.append(f"{len(result['review'])} claim(s) need another read")
+    elif not result["unchanged_claims"]:
+        reasons.append("no tracked claims were checked; check --output and --root")
+    return reasons
+
+
+def workflow_data(text):
+    """Escape text for a GitHub workflow command message."""
+    return text.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
+
+
+def workflow_property(text):
+    """Escape text for a workflow command property such as file=. Claim names and paths can come from a PR."""
+    return workflow_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def repository_path(path):
+    """Annotations attach to a file only when the path is relative to the repository (the working directory)."""
+    try:
+        return path.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        return path
+
+
+def annotations(result, output, root, strict=False):
+    """GitHub workflow commands: one warning per stale claim, on the note that makes it."""
+    for name, issue in result["note_issues"].items():
+        if issue in BLOCKING_ISSUES:
+            detail = result.get("record_errors", {}).get(name, "")
+            message = workflow_data(f"Handover note {name} was not checked: {issue}" + (f" ({detail})" if detail else ""))
+            print(f"::warning file={workflow_property(repository_path(output / name).as_posix())}::{message}")
+    if strict and not result["review"] and not result["unchanged_claims"]:
+        print("::error::" + workflow_data("No tracked handover claims were checked; check the docs and root inputs."))
+    for item in result["review"]:
+        evidence = "; ".join(f"{e['path']}:{e['line']} {e['status']}" for e in item["evidence"])
+        path = repository_path(output / item["note"])
+        message = workflow_data(f"Stale handover claim '{item['claim']}': {evidence}")
+        print(f"::warning file={workflow_property(path.as_posix())}::{message}")
+    for item in result.get("undocumented_routes", {}).get("listed", []):
+        message = workflow_data(f"Registered {item['entry']} is not mentioned in the checked handover notes")
+        path = repository_path(root / item["path"]).as_posix()
+        print(f"::notice file={workflow_property(path)},line={int(item['line'])}::{message}")
 
 
 def destination_paths(source, parent=None, *, now=None):
@@ -258,6 +357,7 @@ def review_features(source, args):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -275,6 +375,13 @@ def main():
     write.add_argument("--replace", action="append", default=[])
     check_cmd = actions.add_parser("check", help="Find tracked claims requiring review")
     check_cmd.add_argument("--root", required=True, type=Path)
+    check_cmd.add_argument("--discover", nargs="+", metavar="PATH",
+                           help="Also list registered routes and forms under these source paths that no checked "
+                                "note mentions (candidates, never a failure)")
+    check_cmd.add_argument("--strict", action="store_true",
+                           help="Exit 1 when a tracked claim needs another read (for CI)")
+    check_cmd.add_argument("--format", choices=["json", "github"], default="json",
+                           help="github also prints workflow annotations before the JSON")
     check_cmd.add_argument("notes", nargs="*", help="Defaults to the index and its linked notes")
     features_cmd = actions.add_parser("features", help="Find registrations and check them against handover text")
     features_cmd.add_argument("--root", required=True, type=Path)
@@ -312,7 +419,11 @@ def main():
             elif args.action == "validate":
                 result = validate_delivery(output)
             elif args.action == "check":
-                result = check(output, args.root.resolve(), args.notes)
+                result = check(output, args.root.resolve(), args.notes, args.discover)
+                if args.format == "github":
+                    annotations(result, args.output, args.root, args.strict)
+                if args.strict:
+                    result["strict_failures"] = strict_failures(result)
             else:
                 data = args.plan.read_bytes() if args.plan else sys.stdin.buffer.read()
                 result = save(output, args.root.resolve(), json.loads(data.decode("utf-8-sig")), args.replace)
@@ -320,8 +431,8 @@ def main():
         result = error.report if isinstance(error, SaveError) else {"error": str(error)}
         status = 1
     else:
-        status = int(bool(result.get("delivery_issues")) or not result.get("feature_review", {}).get("complete", True))
-    sys.stdout.reconfigure(encoding="utf-8")
+        status = int(bool(result.get("delivery_issues")) or not result.get("feature_review", {}).get("complete", True)
+                     or bool(result.get("strict_failures")))
     print(dump_json(result))
     return status
 

@@ -1,0 +1,42 @@
+name: Handover drift check
+description: Warn when source lines cited by a code-handover document have changed.
+author: dakcoh
+branding:
+  icon: file-text
+  color: blue
+inputs:
+  docs:
+    description: Handover run folder that contains index.md (for example docs/shop_code-handover/shop_20261210090000).
+    required: true
+  root:
+    description: Source root the notes were written against.
+    required: false
+    default: "."
+  discover:
+    description: Space-separated paths, relative to root, to scan for registered routes that no note mentions (reported as notices, never a failure).
+    required: false
+    default: ""
+  fail-on-stale:
+    description: Fail the job when a tracked claim needs another read, or when nothing could be checked (wrong docs or root, unreadable evidence record).
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Check cited source lines
+      shell: bash
+      env:
+        HANDOVER_DOCS: ${{ inputs.docs }}
+        HANDOVER_ROOT: ${{ inputs.root }}
+        HANDOVER_DISCOVER: ${{ inputs.discover }}
+        HANDOVER_STRICT: ${{ inputs.fail-on-stale }}
+        HANDOVER_TOOL: ${{ github.action_path }}/plugins/code-handover/skills/code-handover/scripts/handover.py
+      run: |
+        flags=(--format github)
+        if [ "$HANDOVER_STRICT" = "true" ]; then flags+=(--strict); fi
+        if [ -n "$HANDOVER_DISCOVER" ]; then
+          read -r -a discover <<< "$HANDOVER_DISCOVER"
+          flags+=(--discover "${discover[@]}")
+        fi
+        python=$(command -v python3 || command -v python) || { echo "::error::Python 3.9+ is required"; exit 1; }
+        "$python" "$HANDOVER_TOOL" --output "$HANDOVER_DOCS" check --root "$HANDOVER_ROOT" "${flags[@]}"

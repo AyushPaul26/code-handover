@@ -4,6 +4,7 @@ import base64
 from collections import defaultdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -84,7 +85,21 @@ class SourceBlocks:
         return {"status": "ambiguous" if positions else "changed"}
 
 
-def capture_claims(claims, sources):
+def source_ref(root, note):
+    """Describe the source root relative to a note so a committed record is portable."""
+    try:
+        return {"source_rel": Path(os.path.relpath(root, note.parent)).as_posix()}
+    except ValueError:  # another drive on Windows
+        return {"source": str(root)}
+
+
+def record_root(record, note):
+    if "source_rel" in record:
+        return (note.parent / record["source_rel"]).resolve()
+    return Path(record["source"])
+
+
+def capture_claims(claims, sources, note=None):
     if not isinstance(claims, dict) or not claims:
         raise ValueError("claims must map business statements to nonempty lists of source spans")
     captured = {}
@@ -92,14 +107,34 @@ def capture_claims(claims, sources):
         if not claim.strip() or not isinstance(spans, list) or not spans:
             raise ValueError("Each tracked claim needs a name and at least one source span")
         captured[claim] = [sources.capture(item) for item in spans]
-    return {"source": str(sources.root), "claims": captured}
+    source = source_ref(sources.root, note) if note is not None else {"source": str(sources.root)}
+    return {**source, "claims": captured}
 
 
-def check_note(name, record, sources, result):
+def valid_record(record):
+    """A committed record is untrusted input: reject anything that is not the shape `save` writes."""
+    if not isinstance(record, dict) or not isinstance(record.get("claims"), dict):
+        return False
+    if not isinstance(record.get("source_rel", record.get("source")), str):
+        return False
+    for spans in record["claims"].values():
+        if not isinstance(spans, list):
+            return False
+        for span in spans:
+            if not (isinstance(span, dict) and isinstance(span.get("path"), str)
+                    and all(type(span.get(key)) is int and span[key] > 0 for key in ("line", "length"))
+                    and all(isinstance(span.get(key), str) for key in ("sha256", "first"))):
+                return False
+    return True
+
+
+def check_note(name, record, sources, result, note):
     if record is None:
         result["note_issues"][name] = "untracked"
         return
-    if Path(record["source"]) != sources.root:
+    if not valid_record(record):
+        raise ValueError(f"Invalid evidence record for {name}")
+    if record_root(record, note) != sources.root:
         result["note_issues"][name] = "different_source_root"
         return
     for claim, spans in record["claims"].items():

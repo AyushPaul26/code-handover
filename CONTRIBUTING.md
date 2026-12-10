@@ -26,6 +26,16 @@ python -m unittest discover -s tests
 | `test_web_links.py` | HTTP·Nuxt 요청 추적, 정책 상수, 배포 경로 |
 | `test_handover.py` | 문서 저장·갱신, 실행 폴더, 근거 변경 감지, 기능 검증 |
 | `test_benchmark.py` | 합성 주문 취소 소스에 대한 필수 연결·금지 결론 채점(`benchmarks/score_web_orders.py`) |
+| `test_docs_benchmark.py` | 문서 채점기(`benchmarks/score_handover_docs.py`)와 변이 시험(`benchmarks/drift_mutation.py`). `benchmarks/build_web_orders_handover.py`가 만든 합성 인수인계를 사용 |
+| (같은 파일) | `benchmarks/ab_compare.py`: 스킬을 쓴 실행과 쓰지 않은 실행의 결과 폴더를 같은 정답표로 나란히 채점 |
+| `test_decorator_routes.py` | Flask·FastAPI·Django·NestJS·Go 라우트 등록 목록 |
+| `test_probe_commands.py` | `probe.py`의 `search`·`read`·`web-trace`·`unused-java` 정상 경로와 한계 동작 |
+| `test_encodings.py` | CP949 소스 디코딩과 보고, 서유럽 인코딩 미추측, CP949 파일의 근거 저장·변경 감지 |
+| `test_delivery_validation.py` | 게시 폴더 검증(`validate`): 깨진 링크, 잘못된 제목·이미지, 첫 장 링크 누락, 폴더 밖 링크 |
+| `test_evidence_validation.py` | 잘못된 근거 입력(줄 번호, 발췌 불일치, 경로 형식, 읽을 수 없는 파일)이 저장 단계에서 이유와 함께 거부되는지 |
+| `test_web_trace_markup.py` | `web-trace`의 XML·템플릿 해석: MyBatis 매퍼, `web.xml`, ORM 설정, 주석 처리된 마크업, XML 엔티티 거부 |
+| `test_strict_check.py` | `check --strict`가 아무것도 검사하지 못한 경우(문서 폴더·소스 루트 오지정), 손상되거나 형식이 틀린 근거 기록, 손으로 고친 노트의 계속 검사, `.code-handover/` 탐색 제외 |
+| `test_security.py` | 도구가 네트워크·프로세스 모듈, `eval`·`exec`을 쓰지 않는지, 훅이 `node:fs`·`node:path`만 쓰는지 |
 | `test_jsonout.py` | 한 줄당 레코드 출력과 많은 파일 목록의 디렉터리별 요약 |
 | `test_hook.py` | 세션 시작 훅 안내와 작업 폴더 처리 |
 | `test_package.py` | manifest 버전 일치, 마켓플레이스·훅 경로, 문서 링크, 문서에 적힌 명령과 CLI의 일치 |
@@ -44,3 +54,10 @@ python -m unittest discover -s tests
 | `jsonout.py` | 들여쓰기 없이 레코드를 한 줄씩 내는 JSON 출력 |
 | `note_state.py`, `markdown_links.py`, `document_render.py` | 노트 상태 추적, 링크 검사와 전달 검사, 고정 템플릿 렌더링 |
 | `evidence_changes.py`, `feature_coverage.py` | 근거 변경 감지, 등록된 기능과 문서 설명의 대조 |
+| `decorator_routes.py` | 데코레이터·라우터 호출로 쓴 라우트 등록(Python, NestJS, Go) |
+
+`python tests/coverage_report.py [--min 90] [--missing probe.py]`는 표준 라이브러리만으로 스크립트의 줄 커버리지를 재고 실행되지 않은 줄을 함수별로 보여 줍니다(Python 3.12 이상, 하위 프로세스 포함). CI가 Python 3.13에서 최소 90%를 요구합니다.
+
+근거 지문은 노트 옆 `.code-handover/`에 저장됩니다(`note_state.py`). 테스트에서 `CODE_HANDOVER_STATE_DIR`은 0.2.0 형식의 사용자별 상태를 읽는 호환 경로만 가리킵니다.
+
+CI(`.github/workflows/test.yml`)는 단위 테스트 외에 `action` 작업에서 `action.yml`을 합성 인수인계에 실행해, 소스가 그대로면 통과하고 인용한 줄을 고치면 실패하는지 확인합니다.

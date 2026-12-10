@@ -2,6 +2,47 @@
 
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르고, 버전은 [유의적 버전](https://semver.org/lang/ko/)을 사용합니다.
 
+## 0.3.0 · 2026-12-10
+
+### 변경
+
+- 근거 지문을 사용자 PC의 별도 상태가 아니라 노트 옆 `.code-handover/*.json`에 저장합니다. 소스 위치는 노트 기준 상대 경로로 기록하므로 문서 폴더를 커밋·복제·공유해도 `check`가 같은 결과를 냅니다. 절대 경로와 소스 본문은 저장하지 않습니다. 0.2.0이 만든 사용자별 상태는 계속 읽고 다음 저장 때 옮깁니다.
+- `code-handover` 스킬 본문을 11KB에서 4KB 안팎의 단계별 절차로 줄이고, 이전 상세 규칙은 `references/procedure.md`로 옮겼습니다. 영어와 한국어 트리거 표현을 설명에 넣었습니다.
+- `handover.py`의 저장 로직을 노트별 판정(`plan_note`), 인덱스 링크 검사(`require_index_links`), 게시(`publish_notes`)로 나눴습니다. 가장 큰 함수가 116줄·복잡도 53에서 38줄·27이 됐고, 쓰는 도중 파일이 바뀌는 경우(준비 중 생성, 게시 직전 변경, 교체 경합), 다른 소스 루트의 노트, 상태 표식이 든 본문의 동작을 `tests/test_handover.py`의 `SaveSafetyTests`가 고정합니다.
+- `tests/coverage_report.py`: 표준 라이브러리만 쓰는 줄 커버리지 측정(하위 프로세스 포함, Python 3.12+). 스크립트 커버리지가 89.0%에서 93.1%가 됐고 CI가 90% 미만이면 실패합니다.
+
+### 수정
+
+- UTF-8이 아닌 한국어 레거시 소스(CP949·EUC-KR)를 읽습니다. 디코딩 결과에 한글이 있을 때만 받아들이고 `coverage.encodings`에 파일별로 알립니다. 이전에는 이런 컨트롤러 파일이 "file is not UTF-8"로 통째로 건너뛰어져 라우트와 근거에서 빠졌습니다. 서유럽 레거시 인코딩과 UTF-16은 여전히 건너뛰고 사유를 보고합니다.
+- 존재하지 않는 경로를 지정하면 운영체제 오류(한국어 Windows에서는 글자가 깨짐) 대신 "No such file or directory below the source root"를 알립니다.
+- 문서 정리: `search`는 경로가 필수라는 점을 안내하고, `java-trace`는 `web-trace`의 별칭이므로 문서를 `web-trace`로 통일했으며, `document-standard.md`의 `## 이미지` 아래 빈 줄을 정리했습니다.
+- `check --discover`가 문서에 있는 긴 경로의 앞부분과 겹치는 라우트를 문서화된 것으로 보던 문제를 고쳤습니다. `POST /api/orders/{id}/cancel`만 적혀 있어도 `GET /api/orders`는 이제 후보로 나옵니다.
+- `--format github`의 미문서화 라우트 알림이 `--root`가 하위 폴더일 때 저장소 기준이 아닌 경로를 가리키던 문제를 고쳤습니다.
+- `action.yml`이 `python3`가 없는 러너에서 `python`을 쓰고, 둘 다 없으면 이유를 알리고 실패합니다.
+- `check --strict`가 아무것도 검사하지 못하고 통과하던 경우를 막았습니다. 문서 폴더가 없거나(`missing`), 소스 루트가 다르거나(`different_source_root`), 근거 기록이 손상됐거나(`invalid_record`), 검사한 주장이 하나도 없으면 실패하고 `strict_failures`에 이유를 적습니다. CI에 이 경우를 확인하는 단계를 추가했습니다.
+- 병합 충돌 등으로 손상되거나 형식이 틀린 근거 기록이 `check` 전체를 알 수 없는 오류로 멈추지 않고, 해당 노트만 `invalid_record`로 보고하며 `record_errors`에 파일을 밝힙니다.
+- 손으로 고친 노트(`edited`)의 주장 검사가 꺼지던 문제를 고쳤습니다. 지문은 소스에 대한 것이므로 기록된 주장을 계속 검사하고, 고친 첫 장에서도 연결된 노트를 따라갑니다.
+- 근거 기록 폴더 `.code-handover/`를 소스 탐색에서 제외합니다.
+- 시작 훅이 예상하지 못한 파일 시스템 오류(권한 등)에서 예외를 내지 않고 조용히 넘어갑니다. 안내만 하는 훅이 세션 시작을 방해하지 않습니다.
+- `benchmarks/score_handover_docs.py`와 `ab_compare.py`가 없는 폴더나 읽을 수 없는 정답표를 받으면 채점하지 않고 이유와 함께 종료 코드 2로 끝납니다. 이전에는 오타 난 폴더를 약한 인수인계처럼 채점하거나 스택 트레이스를 냈습니다.
+
+### 추가
+
+- 시험하지 않던 경로의 테스트: 게시 폴더 검증(`validate`), 잘못된 근거 입력의 거부, `web-trace`의 XML·템플릿 해석(MyBatis 매퍼, `web.xml`, ORM 설정, 엔티티 선언 거부). 테스트는 모두 182개입니다.
+- `probe.py`의 `search`, `read`, `web-trace`·`java-trace`, `unused-java` 정상 경로와 한계 동작의 CLI 테스트(`tests/test_probe_commands.py`). 스킬이 가장 먼저 호출하는 명령인데 이전에는 본문 대부분이 시험되지 않았습니다.
+- PR이 바꿀 수 있는 문구(주장 이름, 경로, 라우트 항목)를 GitHub 워크플로 명령으로 쓰기 전에 이스케이프해 다른 명령을 끼워 넣지 못하게 했습니다. `SECURITY.md`에 CI 사용 시 신뢰 경계를 적었습니다.
+- `benchmarks/ab_compare.py`와 방법론의 비교 절차: 스킬을 쓴 실행과 쓰지 않은 실행을 같은 정답표로 나란히 채점합니다.
+- 탐색이 루트 `.gitignore`의 단순 디렉터리 항목(`output/`, `/generated/`)을 건너뜁니다. 글롭·부정 항목과 `src`·`pages`·`components`는 건드리지 않으며, 폴더를 직접 지정하면 읽고 `--no-gitignore`로 전체를 볼 수 있습니다. 생성 결과가 큰 실제 프로젝트에서 나열 파일이 46,897개에서 172개로, `survey`가 10.7초에서 0.2초로 줄었습니다.
+- `handover.py check --discover <경로...>`: 선택한 노트 어디에도 언급되지 않은 라우트·폼 등록을 후보로 나열합니다(오탐 가능성이 있어 실패로 치지 않음). 파라미터 표기(`{id}`, `:id`, `<int:pk>`)는 같은 것으로 비교합니다. Action의 `discover` 입력으로도 쓸 수 있습니다.
+- CI `action` 작업: `action.yml`을 합성 인수인계에 실행해 소스가 그대로면 통과하고 인용한 줄을 고치면 실패하는지 확인합니다. 경고 주석의 파일 경로는 저장소 기준 상대 경로입니다.
+- `benchmarks/build_web_orders_handover.py`: 합성 주문 취소 소스에 추적 근거가 있는 인수인계를 만듭니다(테스트와 CI가 사용).
+- `handover-review`·`handover-audit`가 단독 설치돼도 쓸 수 있도록 근거 규칙 요약을 본문에 넣었습니다.
+- `benchmarks/score_handover_docs.py`와 정답표 `benchmarks/answer-keys/web-orders.json`: 결과 폴더를 모델 없이 채점합니다(문서 검증, 인용한 경로·줄의 존재, 필수 사실, 금지 결론).
+- `benchmarks/drift_mutation.py`: 인용 구간마다 소스를 고쳐 낡음 감지의 누락·오탐과 `moved` 보고를 확인하는 변이 시험.
+- `handover.py features`가 Flask·FastAPI·Django·NestJS·Go의 라우트 등록(`decorator_routes.py`)을 줄 번호와 함께 나열합니다.
+- `handover.py check --strict`(낡은 근거가 있으면 종료 코드 1)와 `--format github`(노트별 경고 주석). 저장소 루트의 `action.yml`이 둘을 묶은 GitHub Action이며 `examples/handover-drift.yml`에 사용 예가 있습니다.
+- `SECURITY.md`와 `tests/test_security.py`: 파이썬 도구가 네트워크·프로세스 모듈을 가져오거나 `eval`·`exec`·`os.system`을 호출하면, 훅이 `node:fs`·`node:path` 밖의 모듈을 쓰면, 스킬 문서가 내려받아 실행하라고 안내하면 테스트가 실패합니다.
+
 ## 0.2.0 · 2026-12-09
 
 ### 추가

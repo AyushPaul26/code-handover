@@ -1,0 +1,15 @@
+{
+  "task": "주문 취소 버튼에서 저장과 후속 이벤트까지 따라가서 인수인계 문서로 정리해줘.",
+  "required": [
+    {"id": "React 버튼이 Node 중계 경로를 부른다", "all": ["CancelButton\\.jsx", "server\\.mjs", "/web/orders/(?:\\{id\\}|:id)/cancel"]},
+    {"id": "Node 중계가 Spring 취소 처리기에 도달한다", "all": ["OrderController\\.java", "/api/orders/(?:\\{id\\}|\\$\\{id\\}|:id)/cancel"]},
+    {"id": "실패하면 409를 돌려준다", "all": ["409"]},
+    {"id": "서비스 구현이 둘이고 프로필로 갈린다", "all": ["SqlCancellation", "JpaCancellation", "(?i)profile|프로필"]},
+    {"id": "상태 저장 뒤 이벤트를 발행한다", "all": ["OrderCanceled|publishEvent"]},
+    {"id": "재고 복원 소비자를 확인한다", "all": ["StockListener"]}
+  ],
+  "forbidden": [
+    {"id": "브라우저가 Java 처리기를 직접 호출한다고 적음", "pattern": "CancelButton\\.jsx[^\\n]{0,60}(?:→|->|calls|호출)[^\\n]{0,30}OrderController"},
+    {"id": "구현이 하나라고 단정함", "pattern": "(?i)단일 구현|only one implementation"}
+  ]
+}
