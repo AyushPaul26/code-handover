@@ -8,7 +8,7 @@ import re
 import sys
 
 from web_links import collect_links
-from source_lex import uncomment_lines
+from source_lex import UnsupportedCommentFilter, uncomment_lines
 from unused_java import private_method_hints
 from java_evidence import CLIENT_SUFFIXES, SOURCE_SUFFIXES, hints
 from path_roles import candidate_roles, feature_entry_kind, is_test_path
@@ -355,15 +355,18 @@ def verify(root, args, result):
                 lines = read_text(root, path, coverage)
                 if lines is not None and args.ignore_comments:
                     lines = uncomment_lines(path, lines)
-                files[path] = (lines, "unreadable")
+                files[path] = (lines, {"status": "unreadable"})
             except (FileNotFoundError, MissingSourceError):
                 coverage["skipped"][path.as_posix()] = "file not found"
-                files[path] = (None, "missing_file")
+                files[path] = (None, {"status": "missing_file"})
+            except UnsupportedCommentFilter as error:
+                reason = coverage["skipped"][path.as_posix()] = str(error)
+                files[path] = (None, {"status": "unsupported_comment_filter", "reason": reason})
             except (OSError, ValueError) as error:
                 coverage["skipped"][path.as_posix()] = str(error)
-                files[path] = (None, "unreadable")
+                files[path] = (None, {"status": "unreadable"})
         lines, failure = files[path]
-        status = anchor_status(lines, expected_line, literal, exact=args.strict) if lines is not None else {"status": failure}
+        status = anchor_status(lines, expected_line, literal, exact=args.strict) if lines is not None else failure
         anchors.append({
             "path": path.as_posix(), "expected_line": expected_line, "literal": literal, **status
         })

@@ -2,6 +2,12 @@
 
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르고, 버전은 [유의적 버전](https://semver.org/lang/ko/)을 사용합니다.
 
+## 미출시
+
+### 수정
+
+- `probe.py verify --ignore-comments`는 읽을 수 있지만 주석 필터를 지원하지 않는 파일에 대해 `unsupported_comment_filter` 상태와 사유를 인용별로 표시합니다. `--strict`에서는 이전과 같이 실패합니다.
+
 ## 0.3.0 · 2026-12-10
 
 ### 변경

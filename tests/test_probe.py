@@ -123,6 +123,37 @@ class CitationTests(unittest.TestCase):
                                  "--at", "missing", "1", "absent", "--at", "unreadable", "1", "data"),
                              (1, ["not_found", "moved", "ambiguous", "missing_file", "unreadable"]))
 
+    def test_verify_reports_unsupported_comment_filter_without_matching(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "settings.yml").write_text("value: 1\n", encoding="utf-8")
+            (root / "Item.java").write_text("int value = 1;\n", encoding="utf-8")
+            (root / "invalid.yml").write_bytes(b"\0")
+            checks = (
+                "--at", "settings.yml", "1", "value: 1",
+                "--at", "settings.yml", "1", "value: 1",
+                "--at", "Item.java", "1", "int value = 1;",
+                "--at", "invalid.yml", "1", "value: 1",
+                "--at", "missing.yml", "1", "value: 1",
+            )
+            for flags, expected_exit in ((("--strict",), 1), ((), 0)):
+                with self.subTest(flags=flags):
+                    code, report, _ = run_cli(PROBE, "--root", str(root), "verify",
+                                              "--ignore-comments", *flags, *checks)
+                    self.assertEqual(code, expected_exit)
+                    self.assertEqual([item["status"] for item in report["anchors"]],
+                                     ["unsupported_comment_filter", "unsupported_comment_filter",
+                                      "matched", "unreadable", "missing_file"])
+                    reason = report["coverage"]["skipped"]["settings.yml"]
+                    self.assertIn("comment filtering supports", reason)
+                    self.assertEqual([item["reason"] for item in report["anchors"][:2]], [reason, reason])
+                    self.assertEqual(report["coverage"]["files_read"].count("settings.yml"), 1)
+
+            raw_code, raw_report, _ = run_cli(PROBE, "--root", str(root), "verify", "--strict",
+                                              "--at", "settings.yml", "1", "value: 1")
+            self.assertEqual(raw_code, 0)
+            self.assertEqual(raw_report["anchors"][0]["status"], "matched")
+
     def test_environment_files_are_refused_with_the_reason(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
