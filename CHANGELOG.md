@@ -28,7 +28,7 @@
 
 ### 추가
 
-- 시험하지 않던 경로의 테스트: 게시 폴더 검증(`validate`), 잘못된 근거 입력의 거부, `web-trace`의 XML·템플릿 해석(MyBatis 매퍼, `web.xml`, ORM 설정, 엔티티 선언 거부). 테스트는 모두 182개입니다.
+- 시험하지 않던 경로의 테스트: 게시 폴더 검증(`validate`), 잘못된 근거 입력의 거부, `web-trace`의 XML·템플릿 해석(MyBatis 매퍼, `web.xml`, ORM 설정, 엔티티 선언 거부). 테스트는 모두 183개입니다.
 - `probe.py`의 `search`, `read`, `web-trace`·`java-trace`, `unused-java` 정상 경로와 한계 동작의 CLI 테스트(`tests/test_probe_commands.py`). 스킬이 가장 먼저 호출하는 명령인데 이전에는 본문 대부분이 시험되지 않았습니다.
 - PR이 바꿀 수 있는 문구(주장 이름, 경로, 라우트 항목)를 GitHub 워크플로 명령으로 쓰기 전에 이스케이프해 다른 명령을 끼워 넣지 못하게 했습니다. `SECURITY.md`에 CI 사용 시 신뢰 경계를 적었습니다.
 - `benchmarks/ab_compare.py`와 방법론의 비교 절차: 스킬을 쓴 실행과 쓰지 않은 실행을 같은 정답표로 나란히 채점합니다.

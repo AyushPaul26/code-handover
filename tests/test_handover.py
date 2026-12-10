@@ -684,6 +684,10 @@ public class ItemController {
 
 
 class WorkflowCommandTests(unittest.TestCase):
+    def test_a_path_the_system_cannot_resolve_is_still_annotated(self):
+        with patch.object(Path, "resolve", side_effect=OSError(123, "syntax is incorrect")):
+            self.assertEqual(handover.repository_path(Path("docs/a.md")), Path("docs/a.md"))
+
     def test_pull_request_controlled_text_cannot_inject_commands(self):
         result = {"review": [{"note": "n,ote::x.md", "claim": "50%\n::error::pwned",
                               "evidence": [{"path": "a:b.py", "line": 3, "status": "changed"}]}],

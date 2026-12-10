@@ -271,7 +271,7 @@ def repository_path(path):
     """Annotations attach to a file only when the path is relative to the repository (the working directory)."""
     try:
         return path.resolve().relative_to(Path.cwd().resolve())
-    except ValueError:
+    except (OSError, ValueError):  # Python 3.9 on Windows cannot resolve a name such as `a::b.md`
         return path
 
 
